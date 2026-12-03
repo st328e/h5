@@ -1,0 +1,246 @@
+:root {
+  --bg: #0f1320;
+  --card: #1a2030;
+  --card2: #222a3d;
+  --txt: #e8edf7;
+  --sub: #8b95ad;
+  --accent: #2dd4bf;
+  --on: #34d399;
+  --off: #475067;
+  --warn: #f59e0b;
+  --err: #ef4444;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--txt);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding-bottom: env(safe-area-inset-bottom);
+  -webkit-user-select: none; user-select: none;
+}
+
+.topbar {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 16px; padding-top: calc(14px + env(safe-area-inset-top));
+  background: linear-gradient(180deg, #161c2c, #11162600);
+  position: sticky; top: 0; z-index: 5;
+}
+.title-row { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 18px; font-weight: 700; letter-spacing: .5px; }
+.logo { font-size: 20px; }
+.status-row { display: flex; align-items: center; justify-content: space-between; }
+.lang-btn {
+  background: var(--card); color: var(--sub);
+  border: 1px solid var(--card2); border-radius: 999px;
+  padding: 5px 12px; font-size: 13px; font-weight: 600;
+  cursor: pointer; min-width: 40px; text-align: center; line-height: 1.2;
+  -webkit-tap-highlight-color: transparent;
+}
+.lang-btn:active { transform: scale(.96); }
+.status-pill {
+  display: flex; align-items: center; gap: 6px;
+  background: var(--card); border-radius: 999px; padding: 5px 12px; font-size: 13px; color: var(--sub);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--off); transition: background .2s; }
+.dot.ok { background: var(--on); box-shadow: 0 0 8px var(--on); }
+.dot.err { background: var(--err); }
+
+main { padding: 8px 12px 24px; max-width: 560px; margin: 0 auto; }
+.card { background: var(--card); border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+.card h2 { margin: 0 0 12px; font-size: 15px; color: var(--txt); font-weight: 600; }
+
+.meter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.meter { background: var(--card2); border-radius: 12px; padding: 8px 12px; display: flex; flex-direction: column; gap: 0; }
+.m-label { font-size: 12px; color: var(--sub); }
+/* 数字行长高收到 1 —— 24px 字号默认 line-height(约 1.15)会额外撑出 ~4px;
+   设成 1 后读数卡刚好贴着文字, 视觉上不松。 */
+.m-val { font-size: 24px; line-height: 1; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+.m-unit { font-size: 12px; color: var(--sub); }
+/* ============================================================
+ *  实时状态卡高度压缩 (2026-10-08, 用户反馈"计量就绪 下面还有很多空白")
+ *
+ *  曾经的空白来源(逐条定位):
+ *   ① .card 统一 padding 16px —— 对读数卡偏大;
+ *   ② .meter padding 12px, 卡片上下各多 4px;
+ *   ③ .m-val line-height 默认 ≈1.15, 24px 字号多撑约 4px;
+ *   ④ .meter-sub margin-top 10px —— "计量就绪"与读数之间一道 10px 空档;
+ *   ⑤ .alarm-banner 有 min-height:18px —— 【没报警时也占 18px】,
+ *      这 18px 就是用户看到的"下面还有很多空白"里最扎眼的一块。
+ *
+ *  对策(全部走 CSS, 不动 HTML 结构 —— 报警条若删掉元素, JS 里
+ *  setText('alarmBanner',…) 会静默失效, 后续排障很难看出来):
+ *   ① 读数卡单独覆盖 padding; ②③ 上述行高/内边距;
+ *   ④ margin-top 10px → 6px;
+ *   ⑤ 【关键】min-height:18px → 0, 改用 :empty 隐藏 —— 有报警才撑高。
+ * ============================================================ */
+.card.meters { padding: 12px 14px 10px; }
+.card.meters h2 { margin: 0 0 8px; }
+.meter-sub { margin-top: 6px; font-size: 12px; color: var(--warn); }
+.meter-sub:empty { display: none; }
+
+/* 电压报警：变红并随下位机同相位闪动（B= 位驱动 LCD 电压闪动与硬件蜂鸣器同一翻转位）。
+   .alarm => 红色；.blink-off => 闪动暗相（灰）。两者由 JS 按 status.blink 交替设置。 */
+.m-val.alarm { color: var(--err); }
+.m-val.alarm.blink-off { color: #3a3f4b; }   /* 闪动暗相：低调灰，仍可见 */
+/* ⚠️ min-height 去掉: 无报警时该元素为空 → :empty 生效 → 完全不占高度。
+   只留 margin-top 2px 作为"有报警时"的分隔, 空时被 :empty 一并吃掉。 */
+.alarm-banner { margin-top: 2px; font-size: 13px; font-weight: 600; color: var(--err); }
+.alarm-banner:empty { display: none; }
+
+.row-between { display: flex; align-items: center; justify-content: space-between; }
+.row-label { font-size: 15px; }
+.hint { font-size: 12px; color: var(--sub); margin-top: 6px; }
+
+/* switch */
+.switch { position: relative; display: inline-block; width: 50px; height: 28px; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.slider { position: absolute; cursor: pointer; inset: 0; background: var(--off); border-radius: 999px; transition: .2s; }
+.slider::before { content: ""; position: absolute; height: 22px; width: 22px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+.switch input:checked + .slider { background: var(--on); }
+.switch input:checked + .slider::before { transform: translateX(22px); }
+
+/* relay cards */
+.relay-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.relay {
+  background: var(--card2); border-radius: 12px; padding: 12px;
+  display: flex; flex-direction: column; gap: 8px; border: 1px solid transparent;
+}
+.relay.on { border-color: var(--on); }
+.relay .r-head { display: flex; align-items: center; justify-content: space-between; }
+.relay .r-name { font-size: 14px; font-weight: 600; }
+.relay .r-state { font-size: 12px; color: var(--sub); }
+.relay.on .r-state { color: var(--on); }
+.relay .r-btn {
+  border: none; border-radius: 10px; padding: 10px; font-size: 14px; font-weight: 600;
+  background: var(--off); color: var(--txt); cursor: pointer; transition: .15s;
+}
+.relay.on .r-btn { background: var(--on); color: #06281c; }
+
+.relay-actions { margin-top: 12px; display: flex; gap: 10px; }
+.btn { flex: 1; border: none; border-radius: 10px; padding: 11px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.btn-ghost { background: var(--card2); color: var(--sub); }
+
+/* ============================================================
+ *  继电器「全部开启 / 全部关闭」一对按钮 (2026-12-02)
+ *
+ *  要求(用户原话): 左「全部开启」文字翠绿、右「全部关闭」文字红色;
+ *  按钮高度与背景色都不变(仍是 .btn-ghost 的 card2); 按下时整颗按钮
+ *  变成"通道按钮关闭态"的样子(背景 --off + 白字), 松手立刻恢复。
+ *
+ *  → 只覆盖 color, 不碰 padding / font-size / flex, 所以高度与左右等宽
+ *    (.btn 的 flex:1) 完全由原来那套样式决定, 两边永远对齐。
+ *  → :active 用 .relay .r-btn 关闭态的同一组变量(--off / --txt), 视觉语言统一。
+ * ============================================================ */
+#allOn, #allOff { transition: background-color .12s ease, color .12s ease; }
+#allOn  { color: var(--on); }    /* 翠绿 */
+#allOff { color: var(--err); }   /* 红 */
+/* 按下【瞬时】变色(transition:none) —— 手指点击往往只有 80~150ms,
+   若按下也走 .12s 过渡, 深色底还没变到位就已经抬起来了, 看起来"没反应";
+   松手去掉 :active 后走上面那条 .12s 过渡, 平滑恢复原色。 */
+#allOn:active, #allOff:active {
+  transition: none;
+  background: var(--off);        /* = 通道按钮关闭态背景 #475067 */
+  color: var(--txt);             /* = 通道按钮关闭态文字 */
+}
+
+/* 启动开关（大按钮，随运行状态变色） */
+.btn-start {
+  width: 100%; border: none; border-radius: 12px; padding: 16px;
+  font-size: 18px; font-weight: 700; cursor: pointer;
+  background: var(--on); color: #06281c; transition: .15s;
+  /* 电源符号 + 文字同一行居中；padding/字号不变，按钮尺寸不变 */
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+}
+.btn-start .pw {
+  /* 2026-11-05: 22→30px 放大电源符号(按用户要求)，描边按比例调细避免发粗 */
+  width: 30px; height: 30px; flex: 0 0 auto;
+  fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round;
+}
+.btn-start.running { background: var(--err); color: #fff; }
+.btn-start:active { transform: scale(.98); }
+
+/* 模式场景网格 */
+.scene-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.scene {
+  background: var(--card2); border: 1px solid transparent; border-radius: 12px;
+  padding: 14px 4px; text-align: center; font-size: 14px; font-weight: 600;
+  color: var(--txt); cursor: pointer; transition: .15s; user-select: none;
+  -webkit-user-select: none; touch-action: manipulation;
+}
+.scene:active { transform: scale(.96); }
+.scene.saved { border-color: var(--accent); }
+/* 选中态：点模式后变绿（与继电器卡片 .on 同色语言），提示"将按此模式启动" */
+.scene.selected {
+  border-color: var(--on);
+  background: var(--on);
+  color: #06281c;
+  box-shadow: 0 0 10px rgba(52,211,153,.45);
+}
+
+.toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(20px);
+  background: #000a; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 14px;
+  opacity: 0; pointer-events: none; transition: .25s; z-index: 20; max-width: 80%; text-align: center;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.err { background: #7f1d1d; }
+
+/* ---- 设备身份 / 查找设备 ---- */
+.device-card { padding: 14px 16px; }
+.dev-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.dev-head h2 { margin: 0; font-size: 15px; }
+.dev-body { display: flex; flex-direction: column; gap: 4px; }
+.dev-name-row { display: flex; align-items: center; gap: 6px; }
+.dev-name {
+  font-size: 17px; font-weight: 700; color: var(--accent);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dev-meta { font-size: 12px; color: var(--sub); line-height: 1.6; word-break: break-all; }
+.dev-meta b { color: var(--txt); font-weight: 600; }
+/* 未接入路由器时替代「切换设备」按钮的说明文字(此时不提供切换入口) */
+.dev-switch-hint {
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--card2);
+  font-size: 11.5px; color: var(--sub); line-height: 1.5;
+}
+
+.dev-list { margin-top: 12px; border-top: 1px solid var(--card2); padding-top: 10px; }
+.dev-list-head { font-size: 12px; color: var(--sub); margin-bottom: 6px; }
+.dev-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: var(--card2); border: 1px solid transparent; border-radius: 10px;
+  padding: 9px 11px; margin-bottom: 7px;
+}
+.dev-item.cur { border-color: var(--on); }
+.dev-item-info { min-width: 0; flex: 1; }
+.dev-item-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 名字后面的小标签:「本机」/「未命名」。次要信息, 不抢主体 */
+.dev-tag { font-size: 11px; font-weight: 400; color: var(--sub); }
+.dev-item-id { font-size: 11px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-item-btns { display: flex; gap: 6px; flex-shrink: 0; }
+.dev-item-btns button {
+  border: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 600;
+  background: var(--card); color: var(--txt); cursor: pointer;
+}
+.dev-item-btns button.use { background: var(--on); color: #06281c; }
+.dev-item-btns button.del { background: transparent; color: var(--err); padding: 6px 6px; }
+.dev-add { display: flex; gap: 8px; margin-top: 8px; }
+.dev-add input {
+  flex: 1; min-width: 0; background: var(--card2); border: 1px solid #2c3548; border-radius: 10px;
+  padding: 9px 11px; color: var(--txt); font-size: 13px; outline: none;
+}
+.dev-add input::placeholder { color: #5c667d; }
+.dev-add button {
+  border: none; border-radius: 10px; padding: 9px 16px; font-size: 13px; font-weight: 600;
+  background: var(--accent); color: #06281c; cursor: pointer; flex-shrink: 0;
+}
+
+/* 查找设备（自动扫本网段） */
+.dev-scan-btn {
+  width: 100%; border: 1px solid var(--accent); border-radius: 10px;
+  padding: 10px; margin-bottom: 8px; font-size: 13px; font-weight: 600;
+  background: transparent; color: var(--accent); cursor: pointer; transition: .15s;
+}
+.dev-scan-btn:active { transform: scale(.98); }
+.dev-scan-btn:disabled { opacity: .55; cursor: default; transform: none; }
+.dev-scan-status { font-size: 12px; color: var(--accent); min-height: 16px; margin-bottom: 2px; }
+.dev-scan-hint { font-size: 11px; color: var(--sub); margin-bottom: 8px; line-height: 1.5; }

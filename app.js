@@ -1,0 +1,1336 @@
+/* 8CH-PMU 手机控制页逻辑
+ * 与 ESP8266 自编固件通信（均为同源 GET，规避手机对无 body POST 的解析差异）：
+ *   GET /api/status、/api/relay/<ch>/on|off、/api/start、/api/stop、/api/mode/<1-8>
+ * 所有请求同源（页面由 ESP 自身服务），无需跨域处理。
+ *
+ * 双语(i18n)：顶栏 中/EN 切换，选择存 localStorage，首次访问跟随浏览器语言。
+ * 模式名英文与下位机 LCD 官方英文完全一致（ui_menu.c: Normal/Meeting/Music/Cinema/
+ * User One..Four）。
+ */
+(function () {
+  'use strict';
+
+  var CH_COUNT = 8;
+  var POLL_MS = 1000;
+  /* 本机身份(/api/device)的重拉周期: 比状态轮询慢得多。
+     为什么需要: 两个变化必须"自己"反映到页面, 不能要求用户手动刷新 ——
+       ① STA 中途连上/断开路由器(决定「切换设备」显隐);
+       ② 在上位机改了设备名(标题与设备卡都要跟着变)。
+     30s 足够及时, 且对 ESP 的 HTTP 单连接负担可忽略。 */
+  var DEV_POLL_MS = 30000;
+
+  // ---- 双语词典 ----
+  var I18N = {
+    zh: {
+      appTitle: '8CH-PMU 控制',
+      hLiveStatus: '实时状态',
+      lblVoltage: '电压',
+      lblCurrent: '电流',
+      hSeqStart: '机器时序启动',
+      hModes: '模式（内置时序）',
+      hChannels: '继电器通道',
+      allOn: '全部开启',
+      allOff: '全部关闭',
+      on: '开', off: '关',
+      btnOn: '开启', btnOff: '关闭',
+      connecting: '连接中…',
+      connected: '已连接 · 客户端 %d',
+      connFail: '连接失败',
+      meterReady: '计量就绪',
+      meterNotReady: '计量未就绪',
+      seqRunning: '时序运行中',
+      seqHintDefault: '点击启动顺序上电',
+      seqHintMode: '将按「%s」时序启动',
+      channel: '通道 %d',
+      start: '启动', stop: '停止',
+      toastAllOn: '已全部开启',
+      toastAllOff: '已全部关闭',
+      toastChOpFail: '通道 %d 操作失败',
+      toastChComFail: '通道 %d 通信失败',
+      toastSelected: '已选中 %s',
+      toastModeFail: '模式选择失败',
+      toastSeqStart: '已启动时序',
+      toastSeqStop: '已停止时序',
+      toastSeqOpFail: '操作时序失败',
+      toastComFail: '通信失败',
+      ovpAlarm: '过压报警',
+      uvpAlarm: '欠压报警',
+      voltAlarm: '电压报警',
+      hDevice: '当前设备',
+      devSwitch: '切换设备',
+      devSaved: '已保存的设备',
+      devAddPh: '输入设备地址，如 192.168.1.23',
+      devAdd: '添加',
+      devUse: '使用',
+      devCur: '当前',
+      devDel: '删除',
+      devNames: '设备名',
+      devSsid: 'Wi-Fi',
+      devSta: 'STA',
+      devAp: '热点',
+      devNotConn: '未连路由器',
+      devQueryFail: '本机地址获取失败',
+      devAdded: '已添加设备',
+      devAddDup: '该设备已在列表中',
+      devAddBad: '设备地址格式不对',
+      devSwitched: '已切换到 %s',
+      devSelf: '本机',
+      devUnnamed: '未命名',
+      devListEmpty: '暂无其它设备。用「添加」填入另一台设备的 IP（在同网段时可在其页面上查看）。',
+      devQueryTitle: '当前正在控制的设备',
+      devScan: '查找设备',
+      devScanStop: '停止查找',
+      devScanning: '查找中… %d/%d',
+      devScanFound: '发现 %d 台设备',
+      devScanNone: '未发现其它设备',
+      devScanNoIp: '当前不是数字 IP 地址，无法自动查找（请用「添加」手填）',
+      devScanHint: '点「查找设备」自动扫描本网段（%s*），需手机与设备在同一路由器下',
+      devSwitchHintAp: '当前为热点连接，只显示当前设备',
+      devSwitchHintNoSta: '本机未接入路由器，只显示当前设备'
+    },    en: {
+      appTitle: '8CH-PMU Control',
+      hLiveStatus: 'Live Status',
+      lblVoltage: 'Voltage',
+      lblCurrent: 'Current',
+      hSeqStart: 'Power Sequence',
+      hModes: 'Modes (built-in)',
+      hChannels: 'Relay Channels',
+      allOn: 'All On',
+      allOff: 'All Off',
+      on: 'ON', off: 'OFF',
+      btnOn: 'Turn On', btnOff: 'Turn Off',
+      connecting: 'Connecting…',
+      connected: 'Connected · clients %d',
+      connFail: 'Connection failed',
+      meterReady: 'Meter ready',
+      meterNotReady: 'Meter not ready',
+      seqRunning: 'Sequence running',
+      seqHintDefault: 'Tap to power on in sequence',
+      seqHintMode: 'Will start with %s sequence',
+      channel: 'Channel %d',
+      start: 'Start', stop: 'Stop',
+      toastAllOn: 'All channels on',
+      toastAllOff: 'All channels off',
+      toastChOpFail: 'Channel %d failed',
+      toastChComFail: 'Channel %d comms failed',
+      toastSelected: 'Selected %s',
+      toastModeFail: 'Mode select failed',
+      toastSeqStart: 'Sequence started',
+      toastSeqStop: 'Sequence stopped',
+      toastSeqOpFail: 'Sequence op failed',
+      toastComFail: 'Comms failed',
+      ovpAlarm: 'Over-voltage',
+      uvpAlarm: 'Under-voltage',
+      voltAlarm: 'Voltage alarm',
+      hDevice: 'Current Device',
+      devSwitch: 'Switch',
+      devSaved: 'Saved devices',
+      devAddPh: 'Device address, e.g. 192.168.1.23',
+      devAdd: 'Add',
+      devUse: 'Use',
+      devCur: 'Current',
+      devDel: 'Del',
+      devNames: 'Name',
+      devSsid: 'Wi-Fi',
+      devSta: 'STA',
+      devAp: 'AP',
+      devNotConn: 'not connected',
+      devQueryFail: 'Cannot read local address',
+      devAdded: 'Device added',
+      devAddDup: 'Already in the list',
+      devAddBad: 'Invalid device address',
+      devSwitched: 'Switched to %s',
+      devSelf: 'This device',
+      devUnnamed: 'unnamed',
+      devListEmpty: 'No other devices. Use Add and enter another unit\u2019s IP (visible on its own page when on the same LAN).',
+      devQueryTitle: 'Device currently under control',
+      devScan: 'Find devices',
+      devScanStop: 'Stop',
+      devScanning: 'Scanning\u2026 %d/%d',
+      devScanFound: 'Found %d device(s)',
+      devScanNone: 'No other devices found',
+      devScanNoIp: 'Not on a numeric IP address, cannot auto-scan (use Add instead)',
+      devScanHint: 'Tap Find devices to scan this subnet (%s*); phone and devices must share the same router',
+      devSwitchHintAp: 'Connected via hotspot — showing current device only',
+      devSwitchHintNoSta: 'This unit is not connected to a router — current device only'
+    }
+  };
+
+  // 模式名称：与下位机 LCD「模式管理（一）/（二）」页面完全一致
+  // (ui_menu.c: mode1_items / mode2_items)。用户模式带空格("用户模式 一")，
+  // 与模式管理二页面显示完全相同；英文用 LCD 官方英文。
+  var MODE_NAMES = {
+    zh: [
+      '通用模式', '会议模式', '音乐模式', '影院模式',
+      '用户模式 一', '用户模式 二', '用户模式 三', '用户模式 四'
+    ],
+    en: [
+      'Normal', 'Meeting', 'Music', 'Cinema',
+      'User One', 'User Two', 'User Three', 'User Four'
+    ]
+  };
+
+  // 语言：localStorage 优先；否则跟随浏览器语言（en 开头→英文，否则中文）。
+  var lang = (function () {
+    var saved = null;
+    try { saved = localStorage.getItem('pmu_lang'); } catch (e) {}
+    if (saved === 'zh' || saved === 'en') return saved;
+    var nav = (navigator.language || navigator.userLanguage || 'zh').toLowerCase();
+    return nav.indexOf('en') === 0 ? 'en' : 'zh';
+  })();
+
+  function T(key) {
+    var t = (I18N[lang] && I18N[lang][key] != null) ? I18N[lang][key] : I18N.zh[key];
+    if (t == null) return key;
+    var args = Array.prototype.slice.call(arguments, 1);
+    return t.replace(/%[sd]/g, function () { return args.length ? args.shift() : ''; });
+  }
+
+  function setText(id, txt) { var el = $(id); if (el) el.textContent = txt; }
+
+  /* ============================================================
+   *  按当前语言取设备显示名 (2026-10-08 新增, 双设备名)
+   *
+   *  背景: 设备名由用户在【上位机】设置, 现在支持中/英两个名字
+   *        (固件 EEPROM 存 name 与 name_en 两块, /api/device 一并返回)。
+   *  规则: 当前语言是 en ⇒ 优先 name_en; 取不到回落 name; 再取不到回落 id。
+   *        当前语言是 zh ⇒ 优先 name; 取不到回落 name_en; 再取不到回落 id。
+   *  ⚠️ 【交叉回落】是刻意的: 用户可能只填了一个语言的名字。若只填了中文名,
+   *     英文界面下显示 PMU-A1B2C3 反而不如显示那个中文名 —— 至少认得出来。
+   *  入参可为本机身份对象(selfDev)或设备簿条目(都是 {name,name_en,id} 形状)。
+   * ============================================================ */
+  function devNameOf(d) {
+    if (!d) return '';
+    var primary = (lang === 'en') ? d.name_en : d.name;
+    var fallback = (lang === 'en') ? d.name : d.name_en;
+    if (primary && primary !== d.id) return primary;
+    if (fallback && fallback !== d.id) return fallback;
+    return d.id || d.name || '';
+  }
+
+  var relayState = new Array(CH_COUNT).fill(0); // 0/1，按通道（1-8）
+  var relayLocalTs = new Array(CH_COUNT).fill(0); // 每通道本地乐观写入时间戳(ms)：服务器状态跟上前，refresh 不回写该通道（消除“绿→灰→绿”闪变）
+  var runState = false;                         // 机器时序运行状态
+  var runLocalTs = 0;                            // 本地运行态乐观写入时间戳(ms)
+  var selectedMode = 0;                         // 选中的模式(1-8)，0=未选；由 /api/status.mode 同步
+  var modeLocalTs = 0;                           // 本地模式乐观写入时间戳(ms)
+  var busy = false;                             // 命令在途锁：避免快按叠加 + 轮询抢桥
+  var SETTLE_MS = 3000;                         // 乐观写入后最多信任本地这么久；服务器值一旦匹配即提前释放
+
+  var alarmActive = false;                       // 当前是否处于电压报警（边沿检测用）
+  var alarmOsc = null, alarmGain = null, alarmBeepTimer = null, alarmVibTimer = null;
+  var audioCtx = null;
+
+  // ---- DOM ----
+  var $ = function (id) { return document.getElementById(id); };
+  var relayGrid = $('relayGrid');
+  var sceneGrid = $('sceneGrid');
+  var startBtn = $('startBtn');
+  var startHint = $('startHint');
+  var toastEl = $('toast');
+  var toastTimer = null;
+  var langBtn = $('langBtn');
+
+  function toast(msg, isErr) {
+    toastEl.textContent = msg;
+    toastEl.className = 'toast show' + (isErr ? ' err' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.className = 'toast'; }, 1800);
+  }
+
+  function fmt(num, div) {
+    // num 为整数 ×div（如电压 ×10）→ 显示一位小数
+    if (num === null || num === undefined || isNaN(num)) return '--';
+    return (num / div).toFixed(1);
+  }
+
+  // ---- 生成继电器卡片 ----
+  function buildRelays() {
+    var html = '';
+    for (var i = 0; i < CH_COUNT; i++) {
+      var ch = i + 1;
+      html +=
+        '<div class="relay" data-ch="' + ch + '" id="relay-' + ch + '">' +
+          '<div class="r-head">' +
+            '<span class="r-name">' + T('channel', ch) + '</span>' +
+            '<span class="r-state" id="rstate-' + ch + '">关</span>' +
+          '</div>' +
+          '<button class="r-btn" data-ch="' + ch + '">开启</button>' +
+        '</div>';
+    }
+    relayGrid.innerHTML = html;
+
+    var btns = relayGrid.querySelectorAll('.r-btn');
+    btns.forEach(function (b) {
+      b.addEventListener('click', function () {
+        var ch = parseInt(b.getAttribute('data-ch'), 10);
+        toggleRelay(ch);
+      });
+    });
+  }
+
+  function renderRelays() {
+    for (var i = 0; i < CH_COUNT; i++) {
+      var ch = i + 1;
+      var on = relayState[i] === 1;
+      var card = $('relay-' + ch);
+      var st = $('rstate-' + ch);
+      var btn = card.querySelector('.r-btn');
+      card.className = 'relay' + (on ? ' on' : '');
+      st.textContent = on ? T('on') : T('off');
+      btn.textContent = on ? T('btnOff') : T('btnOn');
+    }
+  }
+
+  // ---- 生成模式按钮；点按 = 选中设备内置时序模式 i（仅装载，不运行）----
+  function buildScenes() {
+    if (!sceneGrid) return;
+    var html = '';
+    for (var i = 1; i <= 8; i++) {
+      html += '<button class="scene" data-idx="' + i + '">' + MODE_NAMES[lang][i - 1] + '</button>';
+    }
+    sceneGrid.innerHTML = html;
+    var btns = sceneGrid.querySelectorAll('.scene');
+    btns.forEach(function (b) {
+      var idx = parseInt(b.getAttribute('data-idx'), 10);
+      b.addEventListener('click', function () { applyMode(idx); });
+    });
+  }
+
+  // 选中的模式按钮变绿（.selected），其余还原；纯本地视觉态。
+  function renderScenes() {
+    if (!sceneGrid) return;
+    var btns = sceneGrid.querySelectorAll('.scene');
+    btns.forEach(function (b) {
+      var idx = parseInt(b.getAttribute('data-idx'), 10);
+      b.className = 'scene' + (idx === selectedMode ? ' selected' : '');
+    });
+  }
+
+  // 统一鼠标/触摸的长按（>500ms 触发 onLong，并吞掉随后的 click）
+  function bindLongPress(el, onClick, onLong) {
+    var timer = null, longed = false;
+    var startT = function () { longed = false; timer = setTimeout(function () { longed = true; onLong(); }, 500); };
+    var cancel = function () { if (timer) { clearTimeout(timer); timer = null; } };
+    el.addEventListener('pointerdown', startT);
+    el.addEventListener('pointerup', cancel);
+    el.addEventListener('pointerleave', cancel);
+    el.addEventListener('pointercancel', cancel);
+    el.addEventListener('click', function (e) {
+      if (longed) { e.preventDefault(); longed = false; return; }
+      onClick();
+    });
+  }
+
+  function renderMeters(s) {
+    if (s.metering) {
+      $('mV').textContent = fmt(s.v, 10);
+      $('mIA').textContent = fmt(s.ia, 100);
+      setText('meterReady', T('meterReady'));
+      $('meterReady').style.color = 'var(--sub)';
+    } else {
+      $('mV').textContent = '--';
+      $('mIA').textContent = '--';
+      setText('meterReady', T('meterNotReady'));
+      $('meterReady').style.color = 'var(--warn)';
+    }
+    renderAlarm(s);
+  }
+
+  function setLink(ok, text) {
+    var dot = $('linkDot');
+    dot.className = 'dot' + (ok ? ' ok' : (text === T('connFail') ? ' err' : ''));
+    setText('linkText', text);
+  }
+
+  /* ---- 电压报警：手机端同步蜂鸣 + 震动 ----
+   * 下位机硬件蜂鸣器以 250ms 通/断脉冲报警；此处用 Web Audio 方波以相同节奏
+   * (250ms on/off) 在手机上复现，并在支持的设备上调用 Vibration API，使手机
+   * 与设备“同时、同节奏”报警。音频上下文需用户手势解锁(iOS/部分安卓限制)。 */
+  function ensureAudio() {
+    if (!audioCtx) {
+      try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+      catch (e) { audioCtx = null; }
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(function () {});
+    }
+  }
+
+  function alarmBeepOn() {
+    if (!audioCtx) return;
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(function () {});
+    try {
+      alarmOsc = audioCtx.createOscillator();
+      alarmGain = audioCtx.createGain();
+      alarmOsc.type = 'square';
+      alarmOsc.frequency.value = 880;            // 880Hz 警示音
+      alarmGain.gain.value = 0.25;
+      alarmOsc.connect(alarmGain).connect(audioCtx.destination);
+      alarmOsc.start();
+    } catch (e) { alarmOsc = null; }
+  }
+
+  function alarmBeepOff() {
+    if (alarmOsc) { try { alarmOsc.stop(); } catch (e) {} alarmOsc = null; alarmGain = null; }
+  }
+
+  function startAlarmSound() {
+    ensureAudio();
+    if (!audioCtx) return;
+    alarmBeepOff();
+    alarmBeepOn();
+    alarmBeepTimer = setInterval(function () {
+      if (alarmOsc) alarmBeepOff(); else alarmBeepOn();
+    }, 250);                                    // 250ms 通/断，与下位机硬件蜂鸣器同节奏
+    if (navigator.vibrate) {
+      navigator.vibrate([200, 100, 200, 100, 200, 400]);
+      alarmVibTimer = setInterval(function () {
+        if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 200, 400]);
+      }, 1500);
+    }
+  }
+
+  function stopAlarmSound() {
+    alarmBeepOff();
+    if (alarmBeepTimer) { clearInterval(alarmBeepTimer); alarmBeepTimer = null; }
+    if (alarmVibTimer)  { clearInterval(alarmVibTimer);  alarmVibTimer = null; }
+    if (navigator.vibrate) navigator.vibrate(0);
+  }
+
+  function renderAlarm(s) {
+    var mV = $('mV');
+    var banner = $('alarmBanner');
+    if (mV) {
+      if (s.alarm) {
+        /* 按 B= 位与下位机同相位闪动：亮相红、暗相灰 */
+        mV.className = 'm-val alarm' + (s.blink ? '' : ' blink-off');
+      } else {
+        mV.className = 'm-val';
+      }
+    }
+    if (banner) {
+      if (s.alarm) {
+        banner.textContent = (s.fault === 1) ? '⚠ ' + T('ovpAlarm')
+                          : (s.fault === 2) ? '⚠ ' + T('uvpAlarm')
+                          : '⚠ ' + T('voltAlarm');
+      } else {
+        banner.textContent = '';
+      }
+    }
+  }
+
+  /* 首次用户手势解锁音频上下文（移动端必要） */
+  function unlockAudioOnce() {
+    ensureAudio();
+    document.removeEventListener('pointerdown', unlockAudioOnce);
+    document.removeEventListener('touchstart', unlockAudioOnce);
+  }
+  document.addEventListener('pointerdown', unlockAudioOnce);
+  document.addEventListener('touchstart', unlockAudioOnce);
+
+  // ---- API ----
+  // 这些请求都没有请求体，不发送 Content-Type，避免手机浏览器触发
+  // "Expect: 100-continue" 导致请求挂起 / 报“通讯失败”。
+  // 单次静默重试：吸收 ESP 桥瞬断/连接复用导致的偶发失败(快按不再报通讯失败)
+  //
+  // ★设备切换(2026-09-29): 所有控制请求都发往 apiBase。
+  //   默认 "" = 本页来源设备(同源)。选中列表里另一台设备后, apiBase 变成
+  //   "http://<该设备IP>", 于是控制打到那台机器 —— 这就是"选中对应设备, 对
+  //   相应设备控制"。ESP 侧已回 Access-Control-Allow-Origin:*(见 addStdHeaders),
+  //   故跨设备 GET 不被浏览器 CORS 拦截。
+  var apiBase = '';
+  function apiUrl(path) { return apiBase + path; }
+
+  /* ============================================================
+   *  云端模式 (MQTT over WSS, 2026-12-03)
+   *
+   *  为什么只改这一层: 所有数据访问都收敛在下面的 api() 一个函数里(见上),
+   *  所以只要让 api() 在云端模式下改走 MQTT, 上层的渲染 / 中英双语 / 模式页 /
+   *  电压报警 全部原样复用, 不需要第二套页面。
+   *
+   *  工作方式:
+   *    · 订阅 {prefix}/{devId}/state —— 设备主动上报, 比轮询更快也更省流量
+   *    · 控制类请求翻成行协议命令, publish 到 {prefix}/{devId}/cmd
+   *    · api('/api/status') 直接返回最近一次 state 的缓存, 不等网络往返
+   *
+   *  ⚠️ clientId 必须每端唯一: MQTT 同 clientId 会踢掉先连的那个。
+   *     若与设备的 PMU-XXXXXX 撞车, 会反复互踢, 表现为"连上就掉"。
+   * ============================================================ */
+  var CLOUD_KEY = 'pmu_cloud';
+  var cloud = {
+    on: false, cli: null, rid: 0,
+    status: null, devId: '', tState: '', tCmd: ''
+  };
+
+  function cloudIsLocalHost(h) {
+    h = h || '';
+    if (h === '') return true;                                  // file:// 打开
+    if (/^(localhost|127\.)/.test(h)) return true;
+    if (/^(192\.168\.|10\.)/.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    if (/\.local$/i.test(h)) return true;
+    return false;
+  }
+
+  /* 从设备局域网打开 = 本地(原 HTTP 直连, 延迟最低); 从公网站点打开 = 云端。
+     URL 可强制: ?cloud=1 强制云端 / ?cloud=0 强制本地 */
+  function cloudWanted() {
+    if (/[?&]cloud=0/.test(location.search)) return false;
+    if (/[?&]cloud=1/.test(location.search)) return true;
+    return !cloudIsLocalHost(location.hostname);
+  }
+
+  function cloudLoadCfg() {
+    try { return JSON.parse(localStorage.getItem(CLOUD_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+  }
+  function cloudSaveCfg(c) {
+    try { localStorage.setItem(CLOUD_KEY, JSON.stringify(c)); } catch (e) {}
+  }
+  function cloudStatus(txt) { setText('cStatus', txt || ''); }
+
+  /* 多源回退加载 mqtt.js。
+     ★ 本地优先: 云端部署时 mqtt.min.js 与 index.html 同目录, 完全不依赖外网 CDN。
+       国内访问 jsdelivr 经常不通(实测第一次就挂了), 单源必翻车。
+     ESP 上没有这个文件, 会 404 然后自动回退 —— 但局域网模式根本不会走到这里。 */
+  function cloudLoadLib(cb) {
+    if (window.mqtt) { cb(null); return; }
+    var srcs = [
+      'mqtt.min.js',
+      'https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js',
+      'https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js'
+    ];
+    var i = 0;
+    function next() {
+      if (i >= srcs.length) { cb(new Error('mqtt.js 加载失败')); return; }
+      var s = document.createElement('script');
+      s.src = srcs[i++];
+      s.onload = function () { if (window.mqtt) { cb(null); } else { next(); } };
+      s.onerror = function () { next(); };
+      document.head.appendChild(s);
+    }
+    next();
+  }
+
+  /* state 是 "W=255 R=1 V=2280 A=0 ..." 键值对; 翻成 /api/status 的 JSON 形状,
+     让 refresh() 一行都不用改 */
+  function cloudApplyState(txt) {
+    var o = {}, i, parts = String(txt).trim().split(/\s+/);
+    for (i = 0; i < parts.length; i++) {
+      var k = parts[i].indexOf('=');
+      if (k > 0) o[parts[i].slice(0, k)] = parts[i].slice(k + 1);
+    }
+    function n(v) { var x = parseInt(v, 10); return isNaN(x) ? 0 : x; }
+    var w = n(o.W), relays = [];
+    for (i = 0; i < 8; i++) relays.push(!!((w >> i) & 1));
+    cloud.status = {
+      v: n(o.V), ia: n(o.I), ib: 65535, p: n(o.P),
+      relays: relays,
+      run: n(o.R) !== 0,
+      sta: true, sta_ip: '', ap: false, clients: 0,
+      metering: true,
+      mode: n(o.M),
+      alarm: n(o.A) !== 0,
+      blink: n(o.B) !== 0,
+      fault: n(o.F),
+      ready: true
+    };
+  }
+
+  function cloudSend(cmd) {
+    if (!cloud.cli || !cloud.cli.connected) { toast(T('connFail'), true); return; }
+    cloud.cli.publish(cloud.tCmd, (++cloud.rid) + '|' + cmd, { qos: 1 });
+  }
+
+  /* 云端模式下的 api(): 状态读缓存(瞬时), 控制翻成行协议 */
+  function cloudApi(path) {
+    if (path === '/api/status') {
+      if (cloud.status) return Promise.resolve(cloud.status);
+      return Promise.reject(new Error('state 未到'));
+    }
+    var m;
+    if ((m = path.match(/^\/api\/relay\/(\d+)\/(on|off)$/))) {
+      cloudSend('RELAY ' + (parseInt(m[1], 10) - 1) + ' ' + (m[2] === 'on' ? 1 : 0));
+      return Promise.resolve({ ok: true });
+    }
+    if ((m = path.match(/^\/api\/relay\/all\/(on|off)$/))) {
+      cloudSend('RELAYALL ' + (m[1] === 'on' ? 255 : 0));
+      return Promise.resolve({ ok: true });
+    }
+    if (path === '/api/start') { cloudSend('SEQ 1'); return Promise.resolve({ ok: true }); }
+    if (path === '/api/stop')  { cloudSend('SEQ 0'); return Promise.resolve({ ok: true }); }
+    if ((m = path.match(/^\/api\/mode\/(\d+)$/))) {
+      cloudSend('SELMODE ' + (parseInt(m[1], 10) - 1));   // 固件用 SELMODE 且 0 基
+      return Promise.resolve({ ok: true });
+    }
+    return Promise.reject(new Error('云端模式不支持: ' + path));
+  }
+
+  function cloudConnect() {
+    var cfg = {
+      host: ($('cHost').value || '').trim(),
+      dev:  ($('cDev').value  || '').trim().toUpperCase(),
+      user: ($('cUser').value || '').trim(),
+      pass: ($('cPass').value || '')
+    };
+    if (!cfg.host || !cfg.dev || !cfg.user) {
+      cloudStatus('地址、设备 ID、用户名都要填');
+      return;
+    }
+    cloudSaveCfg(cfg);
+    cloudStatus('正在加载 mqtt 库…');
+
+    cloudLoadLib(function (err) {
+      if (err) { cloudStatus('mqtt.js 加载失败，检查网络'); return; }
+      if (cloud.cli) { try { cloud.cli.end(true); } catch (e) {} cloud.cli = null; }
+
+      cloud.devId  = cfg.dev;
+      cloud.tState = 'st328e/' + cfg.dev + '/state';
+      cloud.tCmd   = 'st328e/' + cfg.dev + '/cmd';
+      cloud.on     = true;
+      cloud.status = null;
+
+      cloudStatus('连接中…');
+      cloud.cli = mqtt.connect(cfg.host, {
+        username: cfg.user, password: cfg.pass,
+        clientId: 'h5_' + Math.random().toString(16).slice(2, 10),
+        keepalive: 60, reconnectPeriod: 4000, connectTimeout: 8000, clean: true
+      });
+
+      cloud.cli.on('connect', function () {
+        cloudStatus('已连接，等待状态…');
+        cloud.cli.subscribe(cloud.tState, { qos: 0 });
+        loadSelf();                       // 设备卡换成设备 ID
+        refresh();
+      });
+      cloud.cli.on('message', function (t, p) {
+        cloudApplyState(p.toString());
+        cloudStatus('已连接 · ' + cloud.devId);
+        refresh();                        // 收到即刷, 不等轮询周期
+      });
+      cloud.cli.on('close', function () {
+        if (cloud.on) { cloudStatus('连接断开，重试中…'); setLink(false, T('connFail')); }
+      });
+      cloud.cli.on('error', function (e) {
+        cloudStatus('错误: ' + (e && e.message ? e.message : e));
+      });
+    });
+  }
+
+  function cloudDisconnect() {
+    cloud.on = false;
+    if (cloud.cli) { try { cloud.cli.end(true); } catch (e) {} cloud.cli = null; }
+    cloud.status = null;
+    cloudStatus('已断开');
+    setLink(false, T('connFail'));
+  }
+
+  function api(path, method) {
+    if (cloud.on) return cloudApi(path);
+    function once() {
+      return fetch(apiUrl(path), { method: method || 'GET', mode: apiBase ? 'cors' : 'same-origin' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      });
+    }
+    return once().catch(function () {
+      return new Promise(function (res, rej) {
+        setTimeout(function () { once().then(res, rej); }, 150);
+      });
+    });
+  }
+
+  /* ============================================================
+   *  设备身份 / 查找设备 (2026-09-29)
+   *
+   *  背景: STA 模式下多台设备的 mDNS 名都是 8ch-pmu.local(重名), IP 又是
+   *  路由器 DHCP 分配会变, 用户无法分辨"这一页控制的是哪台机器"。
+   *
+   *  模型:
+   *    - 本机(self): 拉 /api/device 得到 id/mac/name/ip, 显示在"当前设备"卡片;
+   *    - 设备簿: localStorage 里一张列表(每项 {id,name,ip,mac}), 用户手填 IP 添加;
+   *    - 选中: 点列表里某项 -> self 变 "" (本机) 或 "http://<ip>" (远程),
+   *      所有控制/状态请求改发该基地址, 实现"选中哪台就控哪台"。
+   *  说明: ESP 的 HTTP 服务已回 CORS *, 跨设备 GET 不会被浏览器拦。
+   * ============================================================ */
+  var DEV_KEY = 'pmu_devices';
+  var SELF_KEY = 'pmu_self_key';      // 记住上次选中的设备(空 = 本机)
+  var selfDev = null;                 // 本机身份 {id,name,ip,mac,...}
+  var devSelKey = '';                 // 当前选中: '' = 本机, 否则 = 目标 ip
+  var devListOpen = false;
+
+  function loadDevList() {
+    try { var raw = localStorage.getItem(DEV_KEY); return raw ? JSON.parse(raw) : []; }
+    catch (e) { return []; }
+  }
+  function saveDevList(list) {
+    try { localStorage.setItem(DEV_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function findDev(list, key) {
+    for (var i = 0; i < list.length; i++) if (list[i].ip === key) return list[i];
+    return null;
+  }
+
+  /* ============================================================
+   *  刷新设备簿里各台的名称 (2026-10-08 新增)
+   *
+   *  问题: 列表里那些"扫描发现"的设备, 名字是扫描那一刻从 /api/device
+   *  取回来的快照。之后用户到【上位机】改了设备名, 手机列表不会跟着变 ——
+   *  列表里还是旧名字(或者干脆是 IP)。
+   *
+   *  做法: 每次【展开设备列表】时, 对列表里每台设备重发一次
+   *  GET http://<ip>/api/device, 用最新 self-reported 名字覆盖本地快照。
+   *
+   *  工程约束:
+   *   - 跨设备请求 ⇒ 必须是 CORS 模式; 设备固件已对所有 /api/* 放 CORS 头。
+   *   - 【并发上限】ESP8266 单射频 + HTTP 单连接串行 ⇒ 不能 254 个一起发。
+   *     设备簿通常只有个位数条目, 但仍按 NAME_BATCH 分批, 留间隔。
+   *   - 【失败不动它】探不到(关机/换 IP)时保留原记录, 不要删 ——
+   *     设备可能只是暂时没上电, 删了用户还得重新扫。
+   *   - 只在【列表展开】时刷, 不挂定时器: 设备簿变化不频繁, 省电省射频。
+   * ============================================================ */
+  var NAME_BATCH = 4;
+  var namesRefreshing = false;
+
+  function refreshDevNames() {
+    if (namesRefreshing) return;
+    var list = loadDevList();
+    if (!list.length) { renderDevList(); return; }
+    namesRefreshing = true;
+    var queue = list.slice();
+    var changed = false;
+
+    function next() {
+      if (!queue.length) {
+        namesRefreshing = false;
+        if (changed) { saveDevList(list); renderDevList(); }
+        return;
+      }
+      var chunk = queue.splice(0, NAME_BATCH);
+      Promise.all(chunk.map(function (d) {
+        return probeDevice(d.ip).then(function (r) {
+          if (!r) return null;                    // 探不到 ⇒ 保留原样
+          var nm = r.name || r.id || d.name;
+          if (nm && nm !== d.name) { d.name = nm; changed = true; }
+          // name_en: 对方不一定填过(空串), 空串也要如实同步 —— 因为
+          // H5 会按当前语言回落, 保留旧的英文名反而显示成"改了没反应"。
+          var ne = r.name_en || '';
+          if (ne !== (d.name_en || '')) { d.name_en = ne; changed = true; }
+          if (r.id && r.id !== d.id) { d.id = r.id; changed = true; }
+          if (r.mac && r.mac !== d.mac) { d.mac = r.mac; changed = true; }
+          if (!!r.named !== !!d.named) { d.named = !!r.named; changed = true; }
+          return null;
+        });
+      })).then(function () { setTimeout(next, 60); });
+    }
+    next();
+  }
+  function isValidIp(s) {
+    return /^\d{1,3}(\.\d{1,3}){3}$/.test(s) &&
+           s.split('.').every(function (o) { var n = +o; return n >= 0 && n <= 255; });
+  }
+
+  // 当前控制目标的显示名(用于 toast / 状态); 按当前语言选中/英名
+  function targetLabel() {
+    if (devSelKey === '') return (selfDev ? devNameOf(selfDev) : T('devSelf'));
+    var d = findDev(loadDevList(), devSelKey);
+    return d ? devNameOf(d) : devSelKey;
+  }
+
+  // HTML 转义（设备名/IP 由用户输入，插入 innerHTML 前必须转义，防注入/破版）
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function updateDevCard() {
+    var nameEl = $('devName'), metaEl = $('devMeta');
+    if (!nameEl) return;
+    if (selfDev) {
+      nameEl.textContent = devNameOf(selfDev);      // 按当前语言取中/英名
+      var conn = selfDev.sta_conn
+        ? (T('devSta') + ': ' + (selfDev.sta || '-'))
+        : (T('devSta') + ': ' + T('devNotConn'));
+      metaEl.innerHTML =
+        T('devNames') + ': <b>' + esc(selfDev.id) + '</b> &nbsp; ' + esc(selfDev.mac) +
+        '<br>' + T('devAp') + ': <b>' + esc(selfDev.ap_ip) + '</b> &nbsp; ' + conn;
+    } else {
+      nameEl.textContent = '--';
+      metaEl.textContent = T('devQueryFail');
+    }
+    applyDevSwitchVisibility();
+  }
+
+  /* 顶部标题恒为产品名 "8CH-PMU 控制"(2026-10-08 用户定案: 不随设备名变化)。
+     既不需要函数、也不写 document.title —— HTML 的 <title> 已写死同名,
+     语言切换由 applyLang() 里的 setText('appTitle', T('appTitle')) 统一处理。 */
+
+  /* ============================================================
+   *  「切换设备」显隐 (2026-10-08, 判据二次修正)
+   *
+   *  规则(用户定案):
+   *    - 手机通过【设备热点 192.168.4.1】打开 H5 ⇒ 一律【隐藏】「切换设备」。
+   *      理由(用户原话): 此时手机不在路由器网段, 切到别的设备也控不了 ——
+   *      露出一个切过去就失效的入口只会误导。
+   *      ⚠️ 注意这条**与设备自身有没有连路由器无关**: 设备可能一边开着热点、
+   *      一边又 STA 连了路由器(截图实测 STA:192.168.2.101 + 手机走 192.168.4.1),
+   *      这时仍要隐藏 —— 因为"手机所在网段"才是能不能控到别台的真正前提。
+   *    - 手机通过【路由器网段(其它 IP)】打开 H5, 且本机 sta_conn=true ⇒ 显示。
+   *
+   *  判据 = ① 页面来源是否热点地址  AND  ② 本机自报 sta_conn。
+   *    · ① 用 location.hostname 判断(页面由设备自身提供 ⇒ hostname 就是入口地址)。
+   *    · ② 取同源 /api/device, 不受"当前控制目标"影响, 语义稳定。
+   *  ⚠️ 兜底: 任一条件取不到 ⇒ 按"隐藏"处理 —— 隐藏一个用不了的入口,
+   *     比露出一个点了没反应的入口体验好。
+   * ============================================================ */
+
+  // 页面是否由设备热点入口(192.168.4.1)提供。
+  // 设备 softAP 固定 192.168.4.1(固件 AP 网段), 故直判该地址;
+  // 后面若改过 AP 网段, 这里要同步(见 ST328E_ap.ino 的 softAPConfig 网络段)。
+  var AP_ENTRY_IP = '192.168.4.1';
+
+  function isApEntry() {
+    return (location.hostname || '') === AP_ENTRY_IP;
+  }
+
+  function canSwitchDevice() {
+    if (isApEntry()) return false;              // 手机走热点 ⇒ 一律隐藏(切了也控不到)
+    return !!(selfDev && selfDev.sta_conn === true);
+  }
+
+  function applyDevSwitchVisibility() {
+    var can = canSwitchDevice();
+    var btn = $('devListBtn');
+    if (btn) btn.style.display = can ? '' : 'none';
+    // 隐藏入口的同时, 折叠面板必须收起 —— 否则会留着上次展开的空壳列表
+    if (!can && devListOpen) {
+      devListOpen = false;
+      var box = $('devList');
+      if (box) box.style.display = 'none';
+    }
+    // 显性提示: 隐藏按钮后, 用户可能疑惑"为什么没有切换设备", 给一句说明。
+    // 文案区分两种情况: 走热点 / 设备没连路由器。
+    var hint = $('devSwitchHint');
+    if (hint) {
+      hint.style.display = can ? 'none' : '';
+      if (!can) hint.textContent = isApEntry() ? T('devSwitchHintAp') : T('devSwitchHintNoSta');
+    }
+  }
+
+  function renderDevList() {
+    var box = $('devListItems');
+    if (!box) return;
+    var list = loadDevList();
+    var html = '';
+    // 本机固定置顶。本机名字直接用 selfDev(同源 /api/device 拿的, 最权威)
+    if (selfDev) {
+      html += devItemHtml(devNameOf(selfDev), selfDev.id + ' · ' + selfDev.ip, '', true, !!selfDev.named);
+    }
+    // 其它设备: 名字来自设备簿(name 由扫描/刷新时从对方 /api/device 取回)
+    // 次要行给出 IP, 这样"哪个名字对应哪个地址"一眼可见。
+    for (var i = 0; i < list.length; i++) {
+      var d = list[i];
+      var sub = d.mac ? (d.mac + ' · ' + d.ip) : d.ip;
+      html += devItemHtml(devNameOf(d), sub, d.ip, false, !!d.named);
+    }
+    if (!html) html = '<div class="dev-list-head">' + esc(T('devListEmpty')) + '</div>';
+    box.innerHTML = html;
+    // 绑定
+    box.querySelectorAll('.dev-item').forEach(function (el) {
+      var key = el.getAttribute('data-key');
+      var ub = el.querySelector('.use');
+      if (ub) ub.addEventListener('click', function () { switchDevice(key); });
+      var db = el.querySelector('.del');
+      if (db) db.addEventListener('click', function () { delDevice(key); });
+    });
+  }
+  /* 渲染一行设备。
+     参数:
+       name   设备名(用户在【上位机】设的名字; 没设过则是派生 ID 或 IP)
+       sub    次要行(设备ID · IP 或 MAC)
+       key    切换用的 key: '' = 本机 / '<ip>' = 远程
+       isSelf 是否本机
+       named  该设备是否【在上位机命名过】—— 决定名字后面要不要标「未命名」
+     名字与 IP 分成两行显示, 是为了让"这是名字不是地址"一眼可辨。 */
+  function devItemHtml(name, sub, key, isSelf, named) {
+    var isCur = (key === devSelKey);
+    var btns = '';
+    if (isCur) btns += '<button disabled style="opacity:.7">' + esc(T('devCur')) + '</button>';
+    else       btns += '<button class="use">' + esc(T('devUse')) + '</button>';
+    if (!isSelf) btns += '<button class="del">' + esc(T('devDel')) + '</button>';
+    var tag = '';
+    if (isSelf)      tag = ' <span class="dev-tag">(' + esc(T('devSelf')) + ')</span>';
+    else if (!named) tag = ' <span class="dev-tag">(' + esc(T('devUnnamed')) + ')</span>';
+    return '<div class="dev-item' + (isCur ? ' cur' : '') + '" data-key="' + esc(key) + '">' +
+             '<div class="dev-item-info">' +
+               '<div class="dev-item-name">' + esc(name) + tag + '</div>' +
+               '<div class="dev-item-id">' + esc(sub) + '</div>' +
+             '</div>' +
+             '<div class="dev-item-btns">' + btns + '</div>' +
+           '</div>';
+  }
+
+  // 切换控制目标: key = '' 本机 / '<ip>' 远程
+  function switchDevice(key) {
+    devSelKey = key || '';
+    try { localStorage.setItem(SELF_KEY, devSelKey); } catch (e) {}
+    apiBase = devSelKey ? ('http://' + devSelKey) : '';
+    // 切目标 = 全新一台机器, 本地乐观态必须清空, 否则会拿上一台的通道/模式显示
+    for (var i = 0; i < CH_COUNT; i++) { relayState[i] = 0; relayLocalTs[i] = 0; }
+    runState = false; runLocalTs = 0; selectedMode = 0; modeLocalTs = 0;
+    renderRelays(); renderScenes(); renderStart();
+    renderDevList();                     // 高亮新的当前目标(本机卡身份不变, 不用刷)
+    toast(T('devSwitched', targetLabel()));
+    refresh();
+  }
+
+  function addDevice() {
+    var inp = $('devAddIp');
+    if (!inp) return;
+    var v = (inp.value || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!isValidIp(v)) { toast(T('devAddBad'), true); return; }
+    var list = loadDevList();
+    if (findDev(list, v)) { toast(T('devAddDup'), true); return; }
+    var item = { id: '', name: v, name_en: '', ip: v, mac: '' };
+    list.push(item);
+    saveDevList(list);
+    inp.value = '';
+    toast(T('devAdded'));
+    // 探一下这台设备, 拿到它的真实 id/名字(跨设备 GET /api/device)
+    fetch('http://' + v + '/api/device', { mode: 'cors' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.id) {
+          var l2 = loadDevList(), t = findDev(l2, v);
+          if (t) {
+            t.id = d.id; t.name = d.name || d.id; t.name_en = d.name_en || '';
+            t.mac = d.mac || ''; t.named = !!d.named;
+            saveDevList(l2);
+          }
+          renderDevList();
+        }
+      }).catch(function () { /* 探不到就保留用户填的 ip 当名字 */ });
+    renderDevList();
+  }
+
+  function delDevice(key) {
+    var list = loadDevList().filter(function (d) { return d.ip !== key; });
+    saveDevList(list);
+    if (devSelKey === key) switchDevice('');   // 删的正是当前目标 -> 回本机
+    else renderDevList();
+  }
+
+  /* ============================================================
+   *  自动扫网段发现设备 (2026-09-29)
+   *
+   *  场景: 多台设备都连同一路由器(STA), 但 mDNS 名重名(只解析到一台)、IP 又由
+   *  DHCP 分配, 用户无法列出"局域网里到底有哪几台"。
+   *
+   *  做法: 从【本页来源地址】推出所在网段(页面由设备自身提供, 所以 location
+   *  .hostname 就是某台设备的 IP), 依次探测该网段每个主机(1~254)的
+   *  /api/device。凡是 8CH-PMU 都会应答, 于是把发现的所有机器列出来。
+   *
+   *  工程约束(重要):
+   *   - 【同一子网】才能扫。手机在 5G/别的网段时, 浏览器根本发不到 192.168.x.x,
+   *     扫不出东西 —— 此时退回手填 IP。
+   *   - ESP8266 只有 1 个射频, 且 HTTP 服务是单连接串行的。254 个并发会把设备
+   *     打爆, 所以【分批】: 每批 SCAN_BATCH 个并发, 批与批之间留一点间隔。
+   *   - 用【短超时】(SCAN_TIMEOUT) + AbortController: 没响应的 IP 要尽快放弃,
+   *     否则一道 254 个 IP 要等到几百秒。手机上没响应的多半是"连不上"(快速
+   *     RST) 而非超时, 所以整体其实很快。
+   *   - 探测用简单 GET、不带自定义头 ⇒ 不触发 CORS 预检(OPTIONS), 省一轮往返。
+   *   - 扫描【不包含】本机(本机已在列表置顶), 也不重复添加已知 IP。
+   * ============================================================ */
+  var SCAN_BATCH = 12;          // 每批并发数(照顾 ESP6266 单连接与手机并发上限)
+  var SCAN_TIMEOUT = 1200;      // 单个 IP 的等待上限(ms); 无响应即放弃
+  var scanning = false;
+  var scanAbort = false;
+
+  // 从 location.hostname 求本网段前缀 "a.b.c."; 非 IPv4(如 .local 名字)返回 null
+  function lanPrefix() {
+    var h = (location.hostname || '');
+    var m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/);
+    if (!m) return null;
+    return m[1] + '.' + m[2] + '.' + m[3] + '.';
+  }
+
+  // 探测单个 IP 的 /api/device; 成功返回设备对象, 失败/超时返回 null
+  function probeDevice(ip) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+        resolve(null);
+      }, SCAN_TIMEOUT);
+      var opt = { method: 'GET', mode: 'cors' };
+      if (ctrl) opt.signal = ctrl.signal;
+      fetch('http://' + ip + '/api/device', opt)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          resolve((d && d.id) ? d : null);
+        })
+        .catch(function () {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          resolve(null);
+        });
+    });
+  }
+
+  function setScanBtn(text, disabled) {
+    var b = $('devScanBtn');
+    if (!b) return;
+    b.textContent = text;
+    b.disabled = !!disabled;
+  }
+
+  function scanLan() {
+    if (scanning) { scanAbort = true; setScanBtn(T('devScanStop'), false); return; }
+    var prefix = lanPrefix();
+    if (!prefix) { toast(T('devScanNoIp'), true); return; }
+
+    var myIp = location.hostname;
+    var known = {};                            // 已知 IP, 避免重复
+    loadDevList().forEach(function (d) { known[d.ip] = true; });
+    var found = [];
+    var queue = [];
+    for (var i = 1; i <= 254; i++) {
+      var ip = prefix + i;
+      if (ip === myIp) continue;               // 本机已置顶, 不重复
+      if (known[ip]) continue;                 // 列表里已有
+      queue.push(ip);
+    }
+
+    scanning = true; scanAbort = false;
+    var total = queue.length, done = 0;
+    setScanBtn(T('devScanStop'), false);
+    setScanStatus(T('devScanning', 0, total));
+
+    function batch() {
+      if (scanAbort || queue.length === 0) { finish(); return; }
+      var chunk = queue.splice(0, SCAN_BATCH);
+      Promise.all(chunk.map(function (ip) {
+        return probeDevice(ip).then(function (d) {
+          done++;
+          if (d) { found.push({ id: d.id, name: d.name || d.id, name_en: d.name_en || '', ip: ip, mac: d.mac || '', named: !!d.named }); }
+          return null;
+        });
+      })).then(function () {
+        setScanStatus(T('devScanning', done, total));
+        setTimeout(batch, 60);                 // 批间小憩, 给 ESP 喘息
+      });
+    }
+
+    function finish() {
+      scanning = false;
+      setScanBtn(T('devScan'), false);
+      var list = loadDevList();
+      found.forEach(function (f) { if (!findDev(list, f.ip)) list.push(f); });
+      saveDevList(list);
+      renderDevList();
+      var n = found.length;
+      setScanStatus(n ? T('devScanFound', n) : T('devScanNone'));
+      toast(n ? T('devScanFound', n) : T('devScanNone'), !n);
+    }
+
+    batch();
+  }
+  function setScanStatus(txt) { setText('devScanStatus', txt || ''); }
+
+  /* 拉"本机"身份 —— 注意必须用【同源】路径(不走 apiBase):
+     设备卡与列表里的"本机"项永远是"这一页由哪台设备提供", 与当前控制目标无关。
+     若这里走 apiBase, 切到远程设备后本机卡会变成远程身份, 语义就乱了。 */
+  function loadSelf() {
+    /* 云端模式没有"本机设备"这一说 —— 身份直接用云端配置里的设备 ID,
+       否则下面这句同源 fetch 在公网站点上必然 404, 设备卡会一直显示 -- */
+    if (cloud.on) {
+      selfDev = { id: cloud.devId, mac: '', name: cloud.devId, name_en: cloud.devId,
+                  ip: '', sta_ip: '', ap: false, clients: 0 };
+      updateDevCard(); renderDevList();
+      return Promise.resolve(selfDev);
+    }
+    return fetch('/api/device', { method: 'GET' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.id) selfDev = d;
+      updateDevCard();
+      renderDevList();
+      return d;
+    }).catch(function () {
+      selfDev = null;
+      updateDevCard();
+    });
+  }
+
+  function refresh() {
+    if (busy) return;                 // 命令在途时不抢桥，避免和点击冲突导致误报
+    api('/api/status').then(function (s) {
+      /* 仅当 GD32 真正回包(ready)时，才用服务器状态覆盖本地；否则某次
+         轮询错过(ESP 桥缓存仍返上次值)不会把通道/启动键刷成灰色或闪变。 */
+      var now = Date.now();
+      if (s.ready && Array.isArray(s.relays)) {
+        var changed = false;
+        for (var i = 0; i < CH_COUNT; i++) {
+          var serverVal = s.relays[i] ? 1 : 0;
+          // 本地刚乐观写入过的通道：在 settle 窗口内保持本地值，除非服务器已跟上(值一致)提前释放，
+          // 否则 ESP 的 STATUS 缓存滞后一轮会把刚翻绿/关灰的 UI 覆写回旧态，造成闪变。
+          if ((now - relayLocalTs[i]) < SETTLE_MS) {
+            if (serverVal === relayState[i]) relayLocalTs[i] = 0;  // 服务器已跟上 → 释放 hold
+          } else if (relayState[i] !== serverVal) {
+            relayState[i] = serverVal; changed = true;             // 窗口外：用真实状态校正
+          }
+        }
+        if (changed) renderRelays();
+      }
+      if (s.ready) {
+        // 运行态同样做 settle 保护（启动/停止键也怕读到旧 run 闪变）
+        if ((now - runLocalTs) < SETTLE_MS) {
+          if (!!s.run === runState) runLocalTs = 0;
+        } else if (runState !== !!s.run) {
+          runState = !!s.run;
+        }
+        renderStart();
+      }
+      // 模式反向同步：GD32 面板改模式时通过 MODECHANGED 上行，ESP 缓存进 status.mode。
+      // 仅当 ready 且 mode 合法时同步本地选中态，避免未上报(0)把选中清掉。
+      if (s.ready && typeof s.mode === 'number' && s.mode >= 1 && s.mode <= 8) {
+        if ((now - modeLocalTs) < SETTLE_MS) {
+          if (s.mode === selectedMode) modeLocalTs = 0;   // 服务器已跟上 → 释放 hold
+        } else if (selectedMode !== s.mode) {
+          selectedMode = s.mode; renderScenes(); renderStart();
+        }
+      }
+      renderMeters(s);
+      /* 电压报警边沿：上升沿启动手机蜂鸣/震动，下降沿停止（与下位机硬件蜂鸣同节奏） */
+      var al = (s.alarm === true);
+      if (al && !alarmActive) startAlarmSound();
+      else if (!al && alarmActive) stopAlarmSound();
+      alarmActive = al;
+      var clients = s.clients || 0;
+      setLink(true, T('connected', clients));
+    }).catch(function (e) {
+      /* 远程目标不可达时, 明确提示是哪台设备掉线, 而不是笼统"连接失败" ——
+         否则用户会以为是自己这台设备坏了。设备列表仍可点"本机"切回。 */
+      if (devSelKey) setLink(false, T('connFail') + ' · ' + targetLabel());
+      else           setLink(false, T('connFail'));
+    });
+  }
+
+  function toggleRelay(ch) {
+    if (busy) return;                 // 在途锁：快按被忽略，不叠加请求
+    var on = relayState[ch - 1] === 1;
+    var action = on ? 'off' : 'on';
+    var prev = relayState[ch - 1];
+    // 乐观更新：点击立即翻转 UI，不等 1~2 秒的 fetch 往返。
+    // 继电器在 ESP 把命令发给 GD32 时就吸合，UI 也应同步即刻反映。
+    // 标记本地写入时间戳 → refresh 在 settle 窗口内不回写该通道(ESP STATUS 缓存滞后一轮)，
+    // 等其跟上(值一致)或窗口到期才恢复校正，消除“绿→灰→绿”闪变。
+    relayState[ch - 1] = on ? 0 : 1;
+    relayLocalTs[ch - 1] = Date.now();
+    renderRelays();
+    busy = true;
+    setTimeout(function () { busy = false; }, 4000);   // 看门狗：防止 fetch 永久 pending 锁死点击
+    api('/api/relay/' + ch + '/' + action).then(function (s) {
+      if (s && s.ok) { /* 乐观态已正确，refresh 会用真实状态校正 */ }
+      else {
+        relayState[ch - 1] = prev; renderRelays();
+        relayLocalTs[ch - 1] = 0;   // 失败回滚：立即解除 hold，下一轮 poll 校正
+        toast(T('toastChOpFail', ch), true);
+      }
+    }).catch(function () {
+      relayState[ch - 1] = prev; renderRelays();
+      relayLocalTs[ch - 1] = 0;
+      toast(T('toastChComFail', ch), true);
+    }).then(function () { busy = false; refresh(); });   // 成功后立即回读真实状态
+  }
+
+  /* 全部开启 / 全部关闭（2026-12-02 由单个"全部关闭"改成一对按钮）
+   *   on=true → 全开, on=false → 全关。
+   * 下位机侧对应 RELAYALL <mask>：0=全关、255=全开，8 路逐路错峰 8ms 吸合
+   * （drv_seq.c 的 RELAY_STAGGER_MS，防 8 个线圈同时上电把 CH390 PHY 打掉）。
+   * 乐观更新 8 路状态 + 打本地时间戳，等 ESP 的 STATUS 缓存跟上，
+   * 避免"绿一下又灰回去"的闪变。 */
+  function allSet(on) {
+    if (busy) return;
+    busy = true;
+    setTimeout(function () { busy = false; }, 4000);
+    var v = on ? 1 : 0;
+    var dropHold = function () {
+      for (var i = 0; i < CH_COUNT; i++) relayLocalTs[i] = 0;  // 失败：解除 hold，下轮 poll 校正
+    };
+    api('/api/relay/all/' + (on ? 'on' : 'off')).then(function (s) {
+      if (s && s.ok) {
+        for (var i = 0; i < CH_COUNT; i++) { relayState[i] = v; relayLocalTs[i] = Date.now(); }
+        renderRelays();
+        toast(on ? T('toastAllOn') : T('toastAllOff'));
+      } else {
+        dropHold();
+        toast(T('toastComFail'), true);
+      }
+    }).catch(function () {
+      dropHold();
+      toast(T('toastComFail'), true);
+    })
+      .then(function () { busy = false; refresh(); });
+  }
+
+  function setStart(on) {
+    if (busy) return;
+    busy = true;
+    setTimeout(function () { busy = false; }, 4000);
+    // 乐观更新运行态并标记本地写入：避免 refresh 读旧 run 造成启动键闪变。
+    runState = on; runLocalTs = Date.now(); renderStart();
+    api(on ? '/api/start' : '/api/stop').then(function (s) {
+      if (s && s.ok) { toast(on ? T('toastSeqStart') : T('toastSeqStop')); }
+      else { runState = !on; runLocalTs = 0; renderStart(); toast(T('toastSeqOpFail'), true); }
+    }).catch(function () { runState = !on; runLocalTs = 0; renderStart(); toast(T('toastComFail'), true); })
+      .then(function () { busy = false; refresh(); });
+  }
+
+  function applyMode(idx) {
+    if (busy) return;
+    var prev = selectedMode;
+    // 乐观更新：点击立即高亮选中，不等 fetch 往返。
+    // SELMODE 只装载不运行，UI 选中态与后端 current_mode 一致；标记本地写入时间戳，
+    // refresh 在 settle 窗口内不回写(服务器 mode 滞后一轮)，消除“闪回旧模式”。
+    // fetch 失败则回滚选中并解除 hold。
+    selectedMode = idx;
+    modeLocalTs = Date.now();
+    renderScenes();
+    renderStart();
+    busy = true;
+    setTimeout(function () { busy = false; }, 4000);
+    api('/api/mode/' + idx).then(function (s) {
+      if (s && s.ok) { toast(T('toastSelected', MODE_NAMES[lang][idx - 1])); }
+      else {
+        selectedMode = prev; modeLocalTs = 0; renderScenes(); renderStart();
+        toast(T('toastModeFail'), true);
+      }
+    }).catch(function () {
+      selectedMode = prev; modeLocalTs = 0; renderScenes(); renderStart();
+      toast(T('toastComFail'), true);
+    }).then(function () { busy = false; refresh(); });
+  }
+
+  function renderStart() {
+    if (!startBtn) return;
+    // 只改文字 span（按钮内还有电源符号 SVG，整体 textContent 会把图标覆盖掉）
+    var startLabel = $('startLabel');
+    if (startLabel) startLabel.textContent = runState ? T('stop') : T('start');
+    startBtn.className = 'btn btn-start' + (runState ? ' running' : '');
+    if (startHint) {
+      if (runState) {
+        startHint.textContent = T('seqRunning');
+      } else if (selectedMode) {
+        startHint.textContent = T('seqHintMode', MODE_NAMES[lang][selectedMode - 1]);
+      } else {
+        startHint.textContent = T('seqHintDefault');
+      }
+    }
+  }
+
+  // 应用当前语言：翻译所有静态文案 + 重建动态内容（通道名/模式名/按钮）。
+  function applyLang() {
+    document.documentElement.lang = (lang === 'en') ? 'en' : 'zh-CN';
+    // 顶部标题恒为产品名, 随语言切换更新(不随设备名变化)
+    setText('appTitle', T('appTitle'));
+    setText('hLiveStatus', T('hLiveStatus'));
+    setText('lblVoltage', T('lblVoltage'));
+    setText('lblCurrent', T('lblCurrent'));
+    setText('hSeqStart', T('hSeqStart'));
+    setText('hModes', T('hModes'));
+    setText('hChannels', T('hChannels'));
+    setText('allOn', T('allOn'));
+    setText('allOff', T('allOff'));
+    setText('hDevice', T('hDevice'));
+    setText('devListBtn', T('devSwitch'));
+    // ⚠️ devSwitchHint 的文字**不在这里设** —— 它有两种文案(走热点 / 未连路由器),
+    //    由 applyDevSwitchVisibility() 按场景决定; 在这里写死会把正确文案覆盖掉。
+    setText('devListHint', T('devSaved'));
+    setText('devAddBtn', T('devAdd'));
+    { var ip = $('devAddIp'); if (ip) ip.placeholder = T('devAddPh'); }
+    // 查找设备按钮/提示：正在扫描时不要被语言切换覆盖掉状态文字
+    var pf = lanPrefix();
+    setText('devScanHint', T('devScanHint', pf || '192.168.1.'));
+    if (!scanning) setText('devScanBtn', T('devScan'));
+    updateDevCard();
+    renderDevList();
+    setText('linkText', T('connecting'));
+    // 切换按钮显示“目标语言”
+    langBtn.textContent = (lang === 'zh') ? 'EN' : '中';
+    // 重建动态内容（文案随语言变化）
+    buildRelays();
+    buildScenes();
+    renderRelays();
+    renderScenes();
+    renderStart();
+  }
+
+  // ---- 事件 ----
+  startBtn.addEventListener('click', function () { setStart(!runState); });
+  $('allOn').addEventListener('click', function () { allSet(true); });
+  $('allOff').addEventListener('click', function () { allSet(false); });
+  langBtn.addEventListener('click', function () {
+    lang = (lang === 'zh') ? 'en' : 'zh';
+    try { localStorage.setItem('pmu_lang', lang); } catch (e) {}
+    applyLang();
+  });
+
+  // ---- 设备卡事件 ----
+  var devListBtn = $('devListBtn');
+  if (devListBtn) {
+    devListBtn.addEventListener('click', function () {
+      devListOpen = !devListOpen;
+      var box = $('devList');
+      if (box) box.style.display = devListOpen ? 'block' : 'none';
+      if (devListOpen) {
+        renderDevList();          // 先用本地快照立刻出图(不能等网络)
+        refreshDevNames();        // 再后台拉一次各台的实时名字, 有变化才重绘
+      }
+    });
+  }
+  var devAddBtn = $('devAddBtn');
+  if (devAddBtn) devAddBtn.addEventListener('click', addDevice);
+  var devScanBtn = $('devScanBtn');
+  if (devScanBtn) devScanBtn.addEventListener('click', scanLan);
+  var devAddIp = $('devAddIp');
+  if (devAddIp) {
+    devAddIp.addEventListener('keydown', function (e) { if (e.key === 'Enter') addDevice(); });
+  }
+
+  // ---- 启动 ----
+  applyLang();
+
+  /* 云端模式: 页面从公网站点打开时, 展开云端配置卡; 配置齐全就自动连。
+     局域网模式(从设备 IP 打开)下这块永远 hidden, 用户体验和以前完全一致。 */
+  if (cloudWanted()) {
+    var cc = cloudLoadCfg();
+    if (cc.host) $('cHost').value = cc.host;
+    if (cc.dev)  $('cDev').value  = cc.dev;
+    if (cc.user) $('cUser').value = cc.user;
+    if (cc.pass) $('cPass').value = cc.pass;
+    var ccBox = $('cloudCfg');
+    if (ccBox) ccBox.style.display = 'block';
+    if (cc.host && cc.dev && cc.user && cc.pass) cloudConnect();
+  }
+  var cConnBtn = $('cConn');
+  if (cConnBtn) {
+    cConnBtn.addEventListener('click', function () {
+      if (cloud.on) cloudDisconnect(); else cloudConnect();
+    });
+  }
+
+  // 恢复上次选中的控制目标: '' = 本机(默认), 否则走该设备 IP
+  try { devSelKey = localStorage.getItem(SELF_KEY) || ''; } catch (e) { devSelKey = ''; }
+  apiBase = devSelKey ? ('http://' + devSelKey) : '';
+  loadSelf();                       // 拉本机身份(设备卡 + 设备簿置顶项 + 标题)
+  refresh();
+  setInterval(refresh, POLL_MS);
+  // 低频重拉本机身份: STA 状态/设备名变化自动生效(不用手动刷新页面)
+  setInterval(loadSelf, DEV_POLL_MS);
+})();

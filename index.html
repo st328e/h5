@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="8CH-PMU" />
+  <meta name="theme-color" content="#0b1220" />
+  <title>8CH-PMU 控制</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="title-row">
+      <span class="logo">⚡</span>
+      <span id="appTitle">8CH-PMU 控制</span>
+    </div>
+    <div class="status-row">
+      <div class="status-pill" id="linkPill">
+        <span class="dot" id="linkDot"></span>
+        <span id="linkText">连接中…</span>
+      </div>
+      <button class="lang-btn" id="langBtn" type="button">EN</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 云端连接（仅 MQTT 模式显示：页面不是从设备局域网打开时） -->
+    <section class="card" id="cloudCfg" style="display:none">
+      <div class="dev-head">
+        <h2 id="hCloud">云端连接</h2>
+      </div>
+      <div class="dev-add" style="margin-bottom:8px">
+        <input id="cHost" placeholder="wss://xxx.emqxsl.cn:8084/mqtt" />
+      </div>
+      <div class="dev-add" style="margin-bottom:8px">
+        <input id="cDev" placeholder="设备 ID，如 PMU-A784AE" />
+      </div>
+      <div class="dev-add" style="margin-bottom:8px">
+        <input id="cUser" placeholder="用户名" />
+      </div>
+      <div class="dev-add" style="margin-bottom:8px">
+        <input id="cPass" type="password" placeholder="密码" />
+      </div>
+      <div class="dev-add">
+        <button id="cConn" type="button">连接</button>
+      </div>
+      <div class="dev-scan-status" id="cStatus"></div>
+      <div class="dev-scan-hint" id="cHint"></div>
+    </section>
+
+    <!-- 设备身份 / 查找设备 -->
+    <section class="card device-card">
+      <div class="dev-head">
+        <h2 id="hDevice">当前设备</h2>
+        <button class="lang-btn" id="devListBtn" type="button">切换设备</button>
+      </div>
+      <div class="dev-body">
+        <!-- 设备名只读显示(设备名在上位机修改, H5 不提供改名入口) -->
+        <div class="dev-name-row">
+          <span class="dev-name" id="devName">--</span>
+        </div>
+        <div class="dev-meta" id="devMeta">--</div>
+      </div>
+      <!-- 未出现「切换设备」时的说明。文字由 JS 按场景设置(热点连接 / 未接入路由器)，这里只给初值 -->
+      <div class="dev-switch-hint" id="devSwitchHint" style="display:none">当前为热点连接，只显示当前设备</div>
+      <!-- 设备列表（默认折叠，点“切换设备”展开） -->
+      <div class="dev-list" id="devList" style="display:none">
+        <div class="dev-list-head" id="devListHint">已保存的设备</div>
+        <button class="dev-scan-btn" id="devScanBtn" type="button">查找设备</button>
+        <div class="dev-scan-status" id="devScanStatus"></div>
+        <div class="dev-scan-hint" id="devScanHint"></div>
+        <div id="devListItems"></div>
+        <div class="dev-add">
+          <input id="devAddIp" placeholder="输入设备地址，如 192.168.1.23" />
+          <button id="devAddBtn" type="button">添加</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 实时读数 -->
+    <section class="card meters">
+      <h2 id="hLiveStatus">实时状态</h2>
+      <div class="meter-grid">
+        <div class="meter"><span class="m-label" id="lblVoltage">电压</span><span class="m-val" id="mV">--</span><span class="m-unit">V</span></div>
+        <div class="meter"><span class="m-label" id="lblCurrent">电流</span><span class="m-val" id="mIA">--</span><span class="m-unit">A</span></div>
+      </div>
+      <div class="meter-sub" id="meterReady">计量未就绪</div>
+      <div class="alarm-banner" id="alarmBanner"></div>
+    </section>
+
+    <!-- 模式（预设场景）—— 与下方"机器时序启动"位置互换 -->
+    <section class="card">
+      <h2 id="hModes">模式（内置时序）</h2>
+      <div class="scene-grid" id="sceneGrid"><!-- 由 JS 生成 8 个按钮 --></div>
+    </section>
+
+    <!-- 启动开关 -->
+    <section class="card">
+      <h2 id="hSeqStart">机器时序启动</h2>
+      <button class="btn btn-start" id="startBtn">
+        <svg class="pw" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M12 3.4V11" />
+          <path d="M8.4 5.8a7.2 7.2 0 1 0 7.2 0" />
+        </svg>
+        <span id="startLabel">启动</span>
+      </button>
+      <div class="hint" id="startHint">点击启动顺序上电</div>
+    </section>
+
+    <!-- 继电器 -->
+    <section class="card">
+      <h2 id="hChannels">继电器通道</h2>
+      <div class="relay-grid" id="relayGrid"><!-- 由 JS 生成 8 张卡片 --></div>
+      <div class="relay-actions">
+        <button class="btn btn-ghost" id="allOn">全部开启</button>
+        <button class="btn btn-ghost" id="allOff">全部关闭</button>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
