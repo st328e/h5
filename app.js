@@ -458,6 +458,10 @@
    *     若与设备的 PMU-XXXXXX 撞车, 会反复互踢, 表现为"连上就掉"。
    * ============================================================ */
   var CLOUD_KEY = 'pmu_cloud';
+  /* ★ 默认 broker 地址: 所有设备共用同一朵云, 用户既不知道也不需要填。
+     只在首次打开时作为默认值填入输入框, 用户仍可改(换云/换区域)。
+     **换云只改这一行。** */
+  var CLOUD_DEFAULT_WSS = 'wss://bba051be.ala.cn-shenzhen.emqxsl.cn:8084/mqtt';
   var cloud = {
     on: false, cli: null, rid: 0,
     status: null, devId: '', tState: '', tCmd: ''
@@ -1310,13 +1314,27 @@
      局域网模式(从设备 IP 打开)下这块永远 hidden, 用户体验和以前完全一致。 */
   if (cloudWanted()) {
     var cc = cloudLoadCfg();
-    if (cc.host) $('cHost').value = cc.host;
+    /* 主机地址直接给默认值 —— 让用户手打 wss://xxx:8084/mqtt 纯属添乱 */
+    $('cHost').value = cc.host || CLOUD_DEFAULT_WSS;
     if (cc.dev)  $('cDev').value  = cc.dev;
     if (cc.user) $('cUser').value = cc.user;
     if (cc.pass) $('cPass').value = cc.pass;
+
+    /* 用户名必须等于设备 ID: 云端 ACL 靠 %u 占位符匹配 topic, 两者不一致就连不通。
+       所以让用户名自动跟随设备 ID, 用户只需要填设备 ID。
+       一旦用户手动改过用户名, 就不再覆盖(允许特殊账号)。 */
+    var userTouched = false;
+    $('cUser').addEventListener('input', function () { userTouched = true; });
+    $('cDev').addEventListener('input', function () {
+      var v = ($('cDev').value || '').trim().toUpperCase();
+      $('cDev').value = v;
+      if (!userTouched) $('cUser').value = v;
+    });
+
     var ccBox = $('cloudCfg');
     if (ccBox) ccBox.style.display = 'block';
-    if (cc.host && cc.dev && cc.user && cc.pass) cloudConnect();
+    // 配置齐全就自动连; 缺密码就等用户填
+    if ($('cDev').value && $('cUser').value && $('cPass').value) cloudConnect();
   }
   var cConnBtn = $('cConn');
   if (cConnBtn) {
