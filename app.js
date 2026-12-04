@@ -542,9 +542,21 @@
     };
   }
 
-  function cloudSend(cmd) {
+  /* 发一条命令。
+     verify 可选: 传一个"是否仍未生效"的判断函数 —— 1.5 秒后若仍未生效就重发一次。
+     为什么需要: H5 与上位机是两个独立客户端, 共用一个单线程串口桥, 同一瞬间
+     下发会撞车, 偶尔有一条被挤掉(用户看到"变绿又变灰")。RELAY 幂等(重复设同一
+     档无副作用), 所以重发是安全的 —— 代价只是偶尔多一帧, 换来"点了必然生效"。 */
+  function cloudSend(cmd, verify) {
     if (!cloud.cli || !cloud.cli.connected) { toast(T('connFail'), true); return; }
     cloud.cli.publish(cloud.tCmd, (++cloud.rid) + '|' + cmd, { qos: 1 });
+    if (typeof verify === 'function') {
+      setTimeout(function () {
+        if (!cloud.cli || !cloud.cli.connected) return;
+        if (!verify()) return;                       // 已经生效, 不打扰
+        cloud.cli.publish(cloud.tCmd, (++cloud.rid) + '|' + cmd, { qos: 1 });
+      }, 1500);
+    }
   }
 
   /* 云端模式下的 api(): 状态读缓存(瞬时), 控制翻成行协议 */
@@ -555,11 +567,24 @@
     }
     var m;
     if ((m = path.match(/^\/api\/relay\/(\d+)\/(on|off)$/))) {
-      cloudSend('RELAY ' + (parseInt(m[1], 10) - 1) + ' ' + (m[2] === 'on' ? 1 : 0));
+      var ch0 = parseInt(m[1], 10) - 1;
+      var want = (m[2] === 'on') ? 1 : 0;
+      cloudSend('RELAY ' + ch0 + ' ' + want, function () {
+        // 返回 true = 设备状态还没跟上, 需要重发
+        if (!cloud.status || !cloud.status.relays) return true;
+        return (cloud.status.relays[ch0] ? 1 : 0) !== want;
+      });
       return Promise.resolve({ ok: true });
     }
     if ((m = path.match(/^\/api\/relay\/all\/(on|off)$/))) {
-      cloudSend('RELAYALL ' + (m[1] === 'on' ? 255 : 0));
+      var amask = (m[1] === 'on') ? 255 : 0;
+      cloudSend('RELAYALL ' + amask, function () {
+        if (!cloud.status || !cloud.status.relays) return true;
+        for (var k = 0; k < 8; k++) {
+          if ((cloud.status.relays[k] ? 1 : 0) !== ((amask >> k) & 1)) return true;
+        }
+        return false;
+      });
       return Promise.resolve({ ok: true });
     }
     if (path === '/api/start') { cloudSend('SEQ 1'); return Promise.resolve({ ok: true }); }
