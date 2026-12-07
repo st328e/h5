@@ -486,8 +486,24 @@
   }
 
   function cloudLoadCfg() {
-    try { return JSON.parse(localStorage.getItem(CLOUD_KEY) || '{}') || {}; }
-    catch (e) { return {}; }
+    var c;
+    try { c = JSON.parse(localStorage.getItem(CLOUD_KEY) || '{}') || {}; }
+    catch (e) { c = {}; }
+    /* ★ 2026-12-07: 支持扫码带入设备 ID。
+       LCD「系统信息(二)」右码就是 https://<站点>/h5/?dev=PMU-XXXXXX,
+       扫完自动填好设备 ID, 用户只需输一次密码。
+       ⚠ 密码**绝不能**放进二维码 —— 那等于把凭据印在机器上, 谁扫到谁能控。
+         设备 ID 是公开标识(和 MAC 差不多), 放二维码里没有安全问题。 */
+    var m = /[?&]dev=([A-Za-z0-9._-]+)/.exec(location.search);
+    if (m) {
+      var d = decodeURIComponent(m[1]).toUpperCase();
+      if (d && d !== c.dev) {
+        c.dev = d;
+        c.pass = c.pass || '';        // 换了设备 → 旧密码不再适用, 留空让用户重输
+        cloudSaveCfg(c);
+      }
+    }
+    return c;
   }
   function cloudSaveCfg(c) {
     try { localStorage.setItem(CLOUD_KEY, JSON.stringify(c)); } catch (e) {}
