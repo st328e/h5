@@ -547,16 +547,14 @@
      为什么需要: H5 与上位机是两个独立客户端, 共用一个单线程串口桥, 同一瞬间
      下发会撞车, 偶尔有一条被挤掉(用户看到"变绿又变灰")。RELAY 幂等(重复设同一
      档无副作用), 所以重发是安全的 —— 代价只是偶尔多一帧, 换来"点了必然生效"。 */
-  function cloudSend(cmd, verify) {
+  function cloudSend(cmd) {
     if (!cloud.cli || !cloud.cli.connected) { toast(T('connFail'), true); return; }
     cloud.cli.publish(cloud.tCmd, (++cloud.rid) + '|' + cmd, { qos: 1 });
-    if (typeof verify === 'function') {
-      setTimeout(function () {
-        if (!cloud.cli || !cloud.cli.connected) return;
-        if (!verify()) return;                       // 已经生效, 不打扰
-        cloud.cli.publish(cloud.tCmd, (++cloud.rid) + '|' + cmd, { qos: 1 });
-      }, 1500);
-    }
+    /* ⚠ 2026-12-07 去掉了"1.5 秒未生效则自动重发"。
+       它确实能救回被挤掉的命令, 但和"用户等不及又点一次"叠加时会造成
+       继电器**开→关→开**三连动作(用户实测: 点 3 再点 4, 第 4 路抖三下)。
+       命令可靠性改由设备侧暂存槽 + 控制命令优先来保证;
+       H5 保持"一次点击只发一帧", 语义简单, 不会产生相反方向的命令。 */
   }
 
   /* 云端模式下的 api(): 状态读缓存(瞬时), 控制翻成行协议 */
@@ -567,24 +565,11 @@
     }
     var m;
     if ((m = path.match(/^\/api\/relay\/(\d+)\/(on|off)$/))) {
-      var ch0 = parseInt(m[1], 10) - 1;
-      var want = (m[2] === 'on') ? 1 : 0;
-      cloudSend('RELAY ' + ch0 + ' ' + want, function () {
-        // 返回 true = 设备状态还没跟上, 需要重发
-        if (!cloud.status || !cloud.status.relays) return true;
-        return (cloud.status.relays[ch0] ? 1 : 0) !== want;
-      });
+      cloudSend('RELAY ' + (parseInt(m[1], 10) - 1) + ' ' + (m[2] === 'on' ? 1 : 0));
       return Promise.resolve({ ok: true });
     }
     if ((m = path.match(/^\/api\/relay\/all\/(on|off)$/))) {
-      var amask = (m[1] === 'on') ? 255 : 0;
-      cloudSend('RELAYALL ' + amask, function () {
-        if (!cloud.status || !cloud.status.relays) return true;
-        for (var k = 0; k < 8; k++) {
-          if ((cloud.status.relays[k] ? 1 : 0) !== ((amask >> k) & 1)) return true;
-        }
-        return false;
-      });
+      cloudSend('RELAYALL ' + (m[1] === 'on' ? 255 : 0));
       return Promise.resolve({ ok: true });
     }
     if (path === '/api/start') { cloudSend('SEQ 1'); return Promise.resolve({ ok: true }); }
@@ -654,6 +639,18 @@
     cloudStatus('已断开');
     setLink(false, T('connFail'));
   }
+
+  /* ★ 2026-12-07: 手机息屏时系统会挂起 WebSocket, 亮屏后 mqtt.js 往往还没恢复
+     (reconnectPeriod 被冻结的计时器拖住), 而 UI 仍显示"已连接" —— 用户马上点
+     开关就是一次注定失败的 publish, 提示"连接失败"。
+     监听可见性: 回到前台且连接已断, 立刻重建连接。 */
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !cloud.on) return;      // 息屏 / 非云模式: 不管
+    if (cloud.cli && cloud.cli.connected) return;   // 连接还活着
+    try { if (cloud.cli) cloud.cli.end(true); } catch (e) {}
+    cloud.cli = null;
+    cloudConnect();
+  });
 
   function api(path, method) {
     if (cloud.on) return cloudApi(path);
@@ -1150,8 +1147,12 @@
     });
   }
 
+  var chDebounce = {};   // 每通道点击防抖(400ms): 防止"看着没反应→再点一次"把状态翻转回去
   function toggleRelay(ch) {
     if (busy) return;                 // 在途锁：快按被忽略，不叠加请求
+    if (chDebounce[ch]) return;       // 同一通道 400ms 内只认一次
+    chDebounce[ch] = true;
+    setTimeout(function () { chDebounce[ch] = false; }, 400);
     var on = relayState[ch - 1] === 1;
     var action = on ? 'off' : 'on';
     var prev = relayState[ch - 1];
