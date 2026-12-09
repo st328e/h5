@@ -503,6 +503,18 @@
         cloudSaveCfg(c);
       }
     }
+    /* ★ 2026-12-09: 二维码里还带了局域网 IP(&lan=192.168.0.103)。
+       有了它, 第一次扫码就能"先试本地", 不用先绕云端一趟。
+       (QR 已升级到 v4/78 字节, 才装得下这个参数。) */
+    var m2 = /[?&]l(?:an)?=([0-9]{1,3}(?:\.[0-9]{1,3}){3})/.exec(location.search);
+    if (m2) {
+      var lan = m2[1];
+      if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(lan)) {
+        c.lan = lan;
+        try { localStorage.setItem('lan_ip_' + (c.dev || ''), lan); } catch (e) {}
+        cloudSaveCfg(c);
+      }
+    }
     return c;
   }
   function cloudSaveCfg(c) {
@@ -665,6 +677,7 @@
   function tryLanFirst(cb) {
     var ip = '';
     try { ip = localStorage.getItem('lan_ip_' + (cloudLoadCfg().dev || '')) || ''; } catch (e) {}
+    if (!ip) { ip = (cloudLoadCfg().lan || ''); }   // 二维码直接带来的 IP(v4 才有余量装)
     if (!ip) { cb(false); return; }
     var done = false;
     var timer = setTimeout(function () {
