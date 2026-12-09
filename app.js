@@ -1518,7 +1518,9 @@
         'cursor:not-allowed;box-shadow:none;';
 
       var canLan = !!lan;
-      var canWan = !!(cfg.dev && cfg.pass);
+      /* 远端**总是可选**: 从设备页面点它是"跳去域名页面", 密码到那边再填;
+         在域名页面点它就是直接连云端。所以不该因为"没存密码"而灰掉。 */
+      var canWan = true;
       // 可选按钮的按下反馈(移动端 :active 需要这一步才生效)
       if (!document.getElementById('pickActiveCss')) {
         var st = document.createElement('style');
@@ -1575,10 +1577,17 @@
                                      : ('http://' + lan + '/?picked=1');
         return;
       }
-      // 远端: 配置齐全直接连, 否则提示填密码(主界面的配置区就在下面)
+      // 远端(2026-12-09): 设备页面 → 跳到外网域名页面; 已经在域名页面 → 直接连云端
       if (mask.parentNode) mask.parentNode.removeChild(mask);
+      if (!/github\.io$/.test(location.hostname)) {
+        // 本地页面(设备托管): 带设备 ID 跳到公网 H5, 密码到那边填。
+        // picked=1 防止跨源后 sessionStorage 丢标记、再弹一次选择层。
+        location.href = 'https://st328e.github.io/h5/?dev=' +
+                        encodeURIComponent(cfg.dev || '') + '&picked=1';
+        return;
+      }
       if (cfg.dev && cfg.user && cfg.pass) cloudConnect();
-      else cloudStatus(T('cloudNeedCfg') || '请填写设备ID与密码后连接');
+      else cloudStatus('请填写设备 ID 与密码后连接');
     });
 
     render();
