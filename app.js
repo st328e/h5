@@ -1476,12 +1476,16 @@
     var L = {
       zh: { title: '选择接入方式', ap: '热点连接', apSub: '手机先连设备热点 8CH-PMU',
             lan: '本地连接', lanSub: '手机与设备在同一 WiFi', lanSub2: '（%s）',
-            wan: '远端连接', wanSub: '任意网络，需输入密码', lang: 'English',
-            tip: '扫描设备屏幕上的二维码打开本页' },
+            lanNo: '未检测到局域网地址',
+            wan: '远端连接', wanSub: '任意网络，需输入密码',
+            wanNo: '请先填写设备 ID 与密码',
+            lang: 'English', tip: '扫描设备屏幕上的二维码打开本页' },
       en: { title: 'Select Connection', ap: 'Device Hotspot', apSub: 'Join 8CH-PMU AP first',
             lan: 'Local LAN', lanSub: 'Same WiFi as device', lanSub2: ' (%s)',
-            wan: 'Remote (Cloud)', wanSub: 'Any network, password required', lang: '中文',
-            tip: 'Scan the QR code on the device screen' }
+            lanNo: 'No LAN address detected',
+            wan: 'Remote (Cloud)', wanSub: 'Any network, password required',
+            wanNo: 'Enter device ID and password first',
+            lang: '中文', tip: 'Scan the QR code on the device screen' }
     };
 
     var mask = document.createElement('div');
@@ -1504,21 +1508,44 @@
       var btn = 'width:100%;padding:20px 16px;border-radius:14px;box-sizing:border-box;' +
         'background:var(--card);border:1px solid var(--card2);color:var(--txt);' +
         'font-size:17px;font-weight:600;cursor:pointer;text-align:center;' +
-        'box-shadow:0 2px 10px rgba(0,0,0,.18);-webkit-tap-highlight-color:transparent;';
+        'box-shadow:0 2px 10px rgba(0,0,0,.18);-webkit-tap-highlight-color:transparent;' +
+        'transition:background .12s ease,transform .12s ease;';
+      /* 不可选的按钮: 变暗、禁用指针、按下也不给反馈 —— 用户一眼看出"这个现在用不了"。
+         判定依据: 本地连接需要有局域网地址(二维码里的 lan=), 远端连接需要已存密码。 */
+      var btnOff = 'width:100%;padding:20px 16px;border-radius:14px;box-sizing:border-box;' +
+        'background:var(--card);border:1px solid var(--card2);color:var(--txt);' +
+        'font-size:17px;font-weight:600;text-align:center;opacity:.38;' +
+        'cursor:not-allowed;box-shadow:none;';
 
-      html += '<button data-k="ap" style="' + btn + '">' + t.ap +
+      var canLan = !!lan;
+      var canWan = !!(cfg.dev && cfg.pass);
+      // 可选按钮的按下反馈(移动端 :active 需要这一步才生效)
+      if (!document.getElementById('pickActiveCss')) {
+        var st = document.createElement('style');
+        st.id = 'pickActiveCss';
+        st.textContent = '.pickOn:active{background:var(--card2)!important;transform:scale(.985)}';
+        document.head.appendChild(st);
+      }
+
+      html += '<button data-k="ap" class="pickOn" style="' + btn + '">' + t.ap +
               '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
               t.apSub + '</div></button>';
 
-      if (lan) {
-        html += '<button data-k="lan" style="' + btn + '">' + t.lan +
-                '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
-                t.lanSub + (t.lanSub2.replace('%s', lan)) + '</div></button>';
-      }
+      html += canLan
+        ? ('<button data-k="lan" class="pickOn" style="' + btn + '">' + t.lan +
+           '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+           t.lanSub + t.lanSub2.replace('%s', lan) + '</div></button>')
+        : ('<button data-k="lan" disabled style="' + btnOff + '">' + t.lan +
+           '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+           t.lanNo + '</div></button>');
 
-      html += '<button data-k="wan" style="' + btn + '">' + t.wan +
-              '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
-              t.wanSub + '</div></button>';
+      html += canWan
+        ? ('<button data-k="wan" class="pickOn" style="' + btn + '">' + t.wan +
+           '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+           t.wanSub + '</div></button>')
+        : ('<button data-k="wan" disabled style="' + btnOff + '">' + t.wan +
+           '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+           t.wanNo + '</div></button>');
 
       html += '</div>';
 
