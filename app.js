@@ -1506,12 +1506,13 @@
       sessionStorage.setItem('pick_done', '1');
       mask.parentNode.removeChild(mask);
       if (k === 'ap' || k === 'lan') {
-        // 局域网直连: api() 走 fetch, 完全不碰 MQTT
-        apiBase = (k === 'ap') ? 'http://192.168.4.1' : ('http://' + lan);
-        cloud.on = false;
-        cloudStatus(k === 'ap' ? '热点直连' : '局域网直连');
-        loadSelf();
-        refresh();
+        /* ★★ 必须整页跳转, 不能在当前页 fetch。
+           本页是 HTTPS(github.io), 设备是 HTTP —— 浏览器禁止 HTTPS 页面
+           发起 HTTP 请求(Mixed Content), fetch 会被直接拦掉, 表现就是
+           "选了热点/本地, 界面还是原样"(2026-12-09 用户实测)。
+           location.href 跳转不受此限制, 跳过去就是设备自己托管的 H5(本地模式)。 */
+        location.href = (k === 'ap') ? 'http://192.168.4.1/' : ('http://' + lan + '/');
+        return;
       } else {
         // 远端: 配置齐全就直接连; 缺密码则把配置区露出来让用户填
         if (cfg.dev && cfg.user && cfg.pass) cloudConnect();
