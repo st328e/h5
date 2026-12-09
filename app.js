@@ -1452,75 +1452,105 @@
   // 低频重拉本机身份: STA 状态/设备名变化自动生效(不用手动刷新页面)
   setInterval(loadSelf, DEV_POLL_MS);
 
-  /* ★ 2026-12-09: 扫码打开时, 首页先让用户选接入方式(热点 / 本地 / 远端)。
-     为什么不让程序自动选: 三种方式对应三个完全不同的地址, 而浏览器在 HTTPS 页面里
-     既不能 fetch HTTP 设备(混合内容限制)、也无法判断手机在哪个网络 —— 让用户选
-     比猜更可靠, 而且一次说清"该连哪个"。
-       · 热点连接: 192.168.4.1(设备自己发的 AP, 手机需先连 8CH-PMU-xxxx)
-       · 本地连接: 二维码里的 lan=<ip>(手机与设备在同一台路由器下)
-       · 远端连接: 云端 MQTT(任意网络, 需密码)
-     sessionStorage 记住本次会话已选, 刷新页面不再重复弹。 */
+  /* ★ 2026-12-09: 扫码打开后, **全屏**让用户选接入方式(热点 / 本地 / 远端)。
+     设计要点:
+       · 全屏铺满 + 用 H5 自己的主题变量(--bg/--card/--accent), 和主界面同风格;
+       · 带中/英切换(与主界面共用 lang 状态, 切换后重建本层);
+       · 热点/本地 = 整页跳转到设备托管的页面(HTTPS 无法 fetch HTTP, 只能跳);
+       · 远端 = 留在本页走 MQTT 云端。
+     设备页面(webpage.h)里也有一份同样的选择层, 所以从任何入口进来都能重选。 */
   (function () {
     var q = location.search;
-    if (!/[?&]dev=/.test(q)) return;                    // 不是扫码进来的, 不弹
+    var isLanHost = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname || '');
+    /* 两种入口都弹: ①扫码打开外网页(?dev=) ②设备自己托管的局域网页(host 是内网 IP)。
+       第二种是为了"把功能选项留在本地" —— 从设备页面进来也能重新选接入方式。 */
+    if (!/[?&]dev=/.test(q) && !isLanHost) return;
     if (sessionStorage.getItem('pick_done')) return;     // 本次会话已选过
     var mm = /[?&]l(?:an)?=([0-9]{1,3}(?:\.[0-9]{1,3}){3})/.exec(q);
-    var lan = mm ? mm[1] : '';
+    /* 设备页面没有 lan 参数 —— 它自己的 hostname 就是局域网地址, 直接拿来用 */
+    var lan = mm ? mm[1] : (isLanHost ? location.hostname : '');
     var cfg = cloudLoadCfg();
 
-    var BTN = 'width:100%;padding:11px 10px;margin-bottom:9px;border:1px solid #d0d7de;' +
-              'border-radius:8px;background:#f6f8fa;color:#1f2328;font-size:15px;' +
-              'font-weight:600;cursor:pointer;text-align:center;';
+    var L = {
+      zh: { title: '选择接入方式', ap: '热点连接', apSub: '手机先连设备热点 8CH-PMU',
+            lan: '本地连接', lanSub: '手机与设备在同一 WiFi', lanSub2: '（%s）',
+            wan: '远端连接', wanSub: '任意网络，需输入密码', lang: 'English',
+            tip: '扫描设备屏幕上的二维码打开本页' },
+      en: { title: 'Select Connection', ap: 'Device Hotspot', apSub: 'Join 8CH-PMU AP first',
+            lan: 'Local LAN', lanSub: 'Same WiFi as device', lanSub2: ' (%s)',
+            wan: 'Remote (Cloud)', wanSub: 'Any network, password required', lang: '中文',
+            tip: 'Scan the QR code on the device screen' }
+    };
 
     var mask = document.createElement('div');
+    mask.id = 'pickMask';
     mask.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;' +
-      'background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;';
-    var box = document.createElement('div');
-    box.style.cssText = 'background:#fff;border-radius:12px;padding:18px;width:82%;' +
-      'max-width:330px;box-shadow:0 8px 32px rgba(0,0,0,.4);';
+      'background:var(--bg);display:flex;flex-direction:column;' +
+      'padding:28px 20px 22px;box-sizing:border-box;overflow:auto;';
 
-    var html = '<div style="font-size:16px;font-weight:700;color:#1f2328;' +
-               'margin-bottom:4px;text-align:center">选择接入方式</div>' +
-               '<div style="font-size:11px;color:#888;margin-bottom:14px;text-align:center">' +
-               (cfg.dev || '') + '</div>';
-    html += '<button data-k="ap" style="' + BTN + '">热点连接' +
-            '<span style="font-size:11px;color:#888;font-weight:400;display:block;margin-top:2px">' +
-            '手机先连设备热点 8CH-PMU</span></button>';
-    if (lan) {
-      html += '<button data-k="lan" style="' + BTN + '">本地连接' +
-              '<span style="font-size:11px;color:#888;font-weight:400;display:block;margin-top:2px">' +
-              '手机与设备在同一 WiFi（' + lan + '）</span></button>';
+    function render() {
+      var t = L[lang] || L.zh;
+      var html = '<div style="text-align:center;margin-top:18px;flex:0 0 auto">' +
+        '<div style="font-size:22px;font-weight:700;color:var(--txt);letter-spacing:.5px">' +
+        t.title + '</div>' +
+        '<div style="font-size:12px;color:var(--sub);margin-top:8px">' + (cfg.dev || '') + '</div>' +
+        '</div>';
+
+      html += '<div style="flex:1 1 auto;display:flex;flex-direction:column;' +
+              'justify-content:center;gap:14px;min-height:0">';
+
+      var btn = 'width:100%;padding:20px 16px;border-radius:14px;box-sizing:border-box;' +
+        'background:var(--card);border:1px solid var(--card2);color:var(--txt);' +
+        'font-size:17px;font-weight:600;cursor:pointer;text-align:center;' +
+        'box-shadow:0 2px 10px rgba(0,0,0,.18);-webkit-tap-highlight-color:transparent;';
+
+      html += '<button data-k="ap" style="' + btn + '">' + t.ap +
+              '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+              t.apSub + '</div></button>';
+
+      if (lan) {
+        html += '<button data-k="lan" style="' + btn + '">' + t.lan +
+                '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+                t.lanSub + (t.lanSub2.replace('%s', lan)) + '</div></button>';
+      }
+
+      html += '<button data-k="wan" style="' + btn + '">' + t.wan +
+              '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+              t.wanSub + '</div></button>';
+
+      html += '</div>';
+
+      html += '<div style="flex:0 0 auto;text-align:center;padding-top:16px">' +
+        '<button data-k="lang" style="padding:8px 18px;border:1px solid var(--card2);' +
+        'border-radius:18px;background:transparent;color:var(--accent);font-size:13px;' +
+        'cursor:pointer">' + t.lang + '</button></div>';
+
+      mask.innerHTML = html;
     }
-    html += '<button data-k="wan" style="' + BTN + '">远端连接' +
-            '<span style="font-size:11px;color:#888;font-weight:400;display:block;margin-top:2px">' +
-            '任意网络，需输入密码</span></button>' +
-            '<button data-k="cancel" style="width:100%;padding:8px;border:0;background:none;' +
-            'color:#888;font-size:13px;cursor:pointer">取消</button>';
-    box.innerHTML = html;
 
-    box.addEventListener('click', function (e) {
+    mask.addEventListener('click', function (e) {
       var b = e.target.closest ? e.target.closest('button') : null;
       if (!b) return;
       var k = b.getAttribute('data-k');
-      if (k === 'cancel') { mask.parentNode.removeChild(mask); return; }
+      if (k === 'lang') {
+        lang = (lang === 'zh') ? 'en' : 'zh';
+        try { localStorage.setItem('pmu_lang', lang); } catch (err) {}
+        render();                                   // 只重建本层, 不动主界面
+        return;
+      }
       sessionStorage.setItem('pick_done', '1');
-      mask.parentNode.removeChild(mask);
       if (k === 'ap' || k === 'lan') {
-        /* ★★ 必须整页跳转, 不能在当前页 fetch。
-           本页是 HTTPS(github.io), 设备是 HTTP —— 浏览器禁止 HTTPS 页面
-           发起 HTTP 请求(Mixed Content), fetch 会被直接拦掉, 表现就是
-           "选了热点/本地, 界面还是原样"(2026-12-09 用户实测)。
-           location.href 跳转不受此限制, 跳过去就是设备自己托管的 H5(本地模式)。 */
+        /* 必须整页跳转: 本页 HTTPS, 设备 HTTP, fetch 会被混合内容策略拦掉。 */
         location.href = (k === 'ap') ? 'http://192.168.4.1/' : ('http://' + lan + '/');
         return;
-      } else {
-        // 远端: 配置齐全就直接连; 缺密码则把配置区露出来让用户填
-        if (cfg.dev && cfg.user && cfg.pass) cloudConnect();
-        else cloudStatus('请填写设备ID与密码后连接');
       }
+      // 远端: 配置齐全直接连, 否则提示填密码(主界面的配置区就在下面)
+      if (mask.parentNode) mask.parentNode.removeChild(mask);
+      if (cfg.dev && cfg.user && cfg.pass) cloudConnect();
+      else cloudStatus(T('cloudNeedCfg') || '请填写设备ID与密码后连接');
     });
 
-    mask.appendChild(box);
+    render();
     document.body.appendChild(mask);
   })();
 })();
