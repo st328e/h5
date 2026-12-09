@@ -1592,5 +1592,12 @@
 
     render();
     document.body.appendChild(mask);
+    /* ★ 选择层没选之前把主界面藏起来: 否则会先闪一下控制界面再被盖住,
+       用户看到"先出现 H5 控制界面, 然后才出现选项"(2026-12-09 实测)。 */
+    document.body.classList.add('picking');
+    function uncloak() { document.body.classList.remove('picking'); }
+    mask.addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('button')) uncloak();
+    }, true);
   })();
 })();

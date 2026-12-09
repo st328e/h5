@@ -244,3 +244,7 @@ main { padding: 8px 12px 24px; max-width: 560px; margin: 0 auto; }
 .dev-scan-btn:disabled { opacity: .55; cursor: default; transform: none; }
 .dev-scan-status { font-size: 12px; color: var(--accent); min-height: 16px; margin-bottom: 2px; }
 .dev-scan-hint { font-size: 11px; color: var(--sub); margin-bottom: 8px; line-height: 1.5; }
+
+/* 选择接入方式期间隐藏主界面, 避免"先闪一下控制界面再被盖住" */
+body.picking > header,
+body.picking > main { visibility: hidden; }
