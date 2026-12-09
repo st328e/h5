@@ -248,3 +248,8 @@ main { padding: 8px 12px 24px; max-width: 560px; margin: 0 auto; }
 /* 选择接入方式期间隐藏主界面, 避免"先闪一下控制界面再被盖住" */
 body.picking > header,
 body.picking > main { visibility: hidden; }
+
+/* 首屏防闪: HTML 里的文案是中文, app.js 加载后才会按语言改写。
+   不先藏起来的话, 英文用户会先看到一屏中文再跳变(2026-12-09 实测)。
+   app.js 初始化完会移除 booting; 万一脚本加载失败, 8 秒后由内联脚本兜底显示。 */
+body.booting { visibility: hidden; }

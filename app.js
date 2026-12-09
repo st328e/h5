@@ -743,7 +743,20 @@
     m.style.display = 'flex';
     document.body.classList.add('picking');
     var r = document.getElementById('connRetry');
-    if (r) r.onclick = function () { location.reload(); };
+    if (r) {
+      r.onclick = function () {
+        /* ★ 2026-12-09: 重试 = 原地重连, **不能 location.reload()**。
+           原来刷新页面会带着 ?picked=1 重新加载, 于是跳过选择层直接进控制界面 ——
+           用户看到的是"点了重试反而跳到了 H5 界面"(实测)。 */
+        if (cloud.on) cloudDisconnect();
+        cloud.status = null;
+        showConnMask('connecting');
+        cloudConnect();
+        setTimeout(function () {
+          if (!cloud.status) showConnMask('fail');
+        }, 12000);
+      };
+    }
   }
 
   function hideConnMask() {
@@ -1455,6 +1468,9 @@
 
   // ---- 启动 ----
   applyLang();
+  /* 语言改写完成, 放开首屏(body 初始 visibility:hidden, 见 style.css 的 body.booting)。
+     不这么做的话, 英文用户会先看到 HTML 里写死的中文文案再跳变(2026-12-09 实测)。 */
+  document.body.classList.remove('booting');
 
   /* 云端模式: 页面从公网站点打开时, 展开云端配置卡; 配置齐全就自动连。
      局域网模式(从设备 IP 打开)下这块永远 hidden, 用户体验和以前完全一致。 */

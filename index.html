@@ -12,7 +12,7 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body class="booting">
   <header class="topbar">
     <div class="title-row">
       <span class="logo">⚡</span>
@@ -135,6 +135,9 @@
     var s = document.createElement('script');
     s.src = 'app.js?v=' + (isLan ? '__VER__' : Date.now());
     document.body.appendChild(s);
+    /* 兜底: app.js 若因 ESP 慢或加载失败没跑起来, 8 秒后强制显示,
+       不能让用户一直对着白屏。正常情况下 app.js 会先移除 booting。 */
+    setTimeout(function () { document.body.classList.remove('booting'); }, 8000);
   })();
   </script>
 </body>
