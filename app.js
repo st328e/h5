@@ -636,6 +636,16 @@
       });
       cloud.cli.on('message', function (t, p) {
         cloudApplyState(p.toString());
+        /* ★ 2026-12-09: 记住这台设备的局域网 IP。
+           二维码只能带设备 ID(QR 容量 53 字节装不下 IP), 所以本地优先靠这个缓存:
+           首次扫码走云端, 一旦收到 state 里的 sta_ip 就存下来; 以后同一手机回到
+           同一局域网, tryLanFirst() 会先探测它, 通了就走本地(10ms 级), 不通再云端。 */
+        try {
+          var st = JSON.parse(p.toString());
+          if (st && st.sta_ip && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(st.sta_ip)) {
+            localStorage.setItem('lan_ip_' + (cloud.devId || ''), st.sta_ip);
+          }
+        } catch (e) {}
         cloudStatus('已连接 · ' + cloud.devId);
         refresh();                        // 收到即刷, 不等轮询周期
       });
@@ -646,6 +656,33 @@
         cloudStatus('错误: ' + (e && e.message ? e.message : e));
       });
     });
+  }
+
+  /* ★ 2026-12-09: 扫码打开时**优先尝试局域网直连**(延迟 ~10ms, 云端 150ms+)。
+     二维码只带设备 ID(QR 容量 53 字节, 塞不下 IP), 局域网 IP 靠上次记住的缓存
+     (见 cloud.cli.on('message') 里写 lan_ip_*)。探测超时 2 秒, 不通就回落云端,
+     绝不让用户干等。这样"手机在本地路由器下"就自动走本地, 不在才连外网。 */
+  function tryLanFirst(cb) {
+    var ip = '';
+    try { ip = localStorage.getItem('lan_ip_' + (cloudLoadCfg().dev || '')) || ''; } catch (e) {}
+    if (!ip) { cb(false); return; }
+    var done = false;
+    var timer = setTimeout(function () {
+      if (done) return; done = true; cb(false);
+    }, 2000);
+    fetch('http://' + ip + '/api/status', { mode: 'cors' })
+      .then(function (r) { return r.json(); })
+      .then(function (s) {
+        if (done) return; done = true; clearTimeout(timer);
+        if (s && typeof s.v !== 'undefined') {
+          apiBase = 'http://' + ip;      // 本地直连: api() 走 fetch, 不经过 MQTT
+          cloud.on = false;
+          cb(true);
+        } else { cb(false); }
+      })
+      .catch(function () {
+        if (done) return; done = true; clearTimeout(timer); cb(false);
+      });
   }
 
   function cloudDisconnect() {
@@ -1375,8 +1412,14 @@
 
     var ccBox = $('cloudCfg');
     if (ccBox) ccBox.style.display = 'block';
-    // 配置齐全就自动连; 缺密码就等用户填
-    if ($('cDev').value && $('cUser').value && $('cPass').value) cloudConnect();
+    // 配置齐全就自动连; 缺密码就等用户填。
+    // ★ 2026-12-09: 先试局域网直连(如果记住过 IP 且此刻能通), 通了就完全不用云端;
+    //   不通才连 MQTT —— 满足"手机在同网络时走本地、不在才连外网"。
+    if ($('cDev').value && $('cUser').value && $('cPass').value) {
+      tryLanFirst(function (lanOk) {
+        if (!lanOk) cloudConnect();
+      });
+    }
   }
   var cConnBtn = $('cConn');
   if (cConnBtn) {
