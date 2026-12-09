@@ -659,6 +659,7 @@
           }
         } catch (e) {}
         cloudStatus('已连接 · ' + cloud.devId);
+        hideConnMask();                   // 连上了, 撤掉"正在连接/连接失败"遮罩
         refresh();                        // 收到即刷, 不等轮询周期
       });
       cloud.cli.on('close', function () {
@@ -696,6 +697,44 @@
       .catch(function () {
         if (done) return; done = true; clearTimeout(timer); cb(false);
       });
+  }
+
+  /* ★ 2026-12-09: 云端连接状态遮罩。
+     背景: 设备"远程控制"关掉 / 没上云 / 手机没网时, 外网页面以前照样显示控制界面,
+     用户以为能控, 点了没反应。现在: 连云端期间盖一层"正在连接", 失败就明确报
+     "连接失败", 不让人误以为设备在线。
+     连上(收到 state)后自动撤掉 —— 见 cloud.cli.on('message') 里的 hideConnMask()。 */
+  function showConnMask(title, fail) {
+    var m = document.getElementById('connMask');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'connMask';
+      m.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99998;' +
+        'background:var(--bg);display:flex;flex-direction:column;align-items:center;' +
+        'justify-content:center;padding:28px;text-align:center;color:var(--txt)';
+      document.body.appendChild(m);
+    }
+    var html = '<div style="font-size:17px;font-weight:600;margin-bottom:10px">' + title + '</div>';
+    if (fail) {
+      html += '<div style="font-size:13px;color:var(--sub);line-height:1.8">' +
+              '设备未上云<br>或「远程控制」已关闭</div>' +
+              '<button id="connRetry" style="margin-top:22px;padding:10px 26px;border:0;' +
+              'border-radius:8px;background:var(--accent);color:#06121a;font-size:14px;' +
+              'font-weight:600;cursor:pointer">重试</button>';
+    } else {
+      html += '<div style="font-size:13px;color:var(--sub)">请稍候…</div>';
+    }
+    m.innerHTML = html;
+    m.style.display = 'flex';
+    document.body.classList.add('picking');
+    var r = document.getElementById('connRetry');
+    if (r) r.onclick = function () { location.reload(); };
+  }
+
+  function hideConnMask() {
+    var m = document.getElementById('connMask');
+    if (m) m.style.display = 'none';
+    document.body.classList.remove('picking');
   }
 
   function cloudDisconnect() {
@@ -1586,8 +1625,17 @@
                         encodeURIComponent(cfg.dev || '') + '&picked=1';
         return;
       }
-      if (cfg.dev && cfg.user && cfg.pass) cloudConnect();
-      else cloudStatus('请填写设备 ID 与密码后连接');
+      if (cfg.dev && cfg.user && cfg.pass) {
+        /* 先盖"正在连接", 12 秒还没连上就报失败 —— 设备关掉远程控制 / 没上云 /
+           手机没网, 都会走到这里, 而不是让人对着一个空的控制界面乱点。 */
+        showConnMask('正在连接云端…', false);
+        cloudConnect();
+        setTimeout(function () {
+          if (!cloud.cli || !cloud.cli.connected) showConnMask('连接失败', true);
+        }, 12000);
+      } else {
+        cloudStatus('请填写设备 ID 与密码后连接');
+      }
     });
 
     render();
