@@ -124,6 +124,18 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="app.js"></script>
+  <!-- ★ 2026-12-09 缓存击穿。改完 H5 手机上"还是一样", 清缓存才对(实测过)。
+       分两种场景:
+         · 设备托管页面(内网 IP): 用 __VER__(打包时替换成文件时间戳) —— 有缓存,
+           ESP 传 90KB 很慢, 不能每次都重拉;
+         · 外网页面(github.io): 用当前时间戳 —— 保证改完立刻生效, 反正 CDN 快。 -->
+  <script>
+  (function () {
+    var isLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname || '');
+    var s = document.createElement('script');
+    s.src = 'app.js?v=' + (isLan ? '__VER__' : Date.now());
+    document.body.appendChild(s);
+  })();
+  </script>
 </body>
 </html>
