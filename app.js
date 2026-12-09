@@ -1462,12 +1462,14 @@
   (function () {
     var q = location.search;
     var isLanHost = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname || '');
-    /* 两种入口都弹: ①扫码打开外网页(?dev=) ②设备自己托管的局域网页(host 是内网 IP)。
-       第二种是为了"把功能选项留在本地" —— 从设备页面进来也能重新选接入方式。 */
+    /* ★ picked=1 = 刚从选择层跳过来的, 不要再弹一次。
+       为什么不能只靠 sessionStorage: 它是**按源(origin)隔离**的, github.io 与
+       192.168.x.x 是两个源, 存储不共享 —— 跳过去标记就丢了, 于是又弹一次
+       (2026-12-09 用户实测: 点热点/本地连接后出现第二遍选项)。 */
+    if (/[?&]picked=1/.test(q)) return;
     if (!/[?&]dev=/.test(q) && !isLanHost) return;
-    if (sessionStorage.getItem('pick_done')) return;     // 本次会话已选过
+    if (sessionStorage.getItem('pick_done')) return;
     var mm = /[?&]l(?:an)?=([0-9]{1,3}(?:\.[0-9]{1,3}){3})/.exec(q);
-    /* 设备页面没有 lan 参数 —— 它自己的 hostname 就是局域网地址, 直接拿来用 */
     var lan = mm ? mm[1] : (isLanHost ? location.hostname : '');
     var cfg = cloudLoadCfg();
 
@@ -1540,8 +1542,10 @@
       }
       sessionStorage.setItem('pick_done', '1');
       if (k === 'ap' || k === 'lan') {
-        /* 必须整页跳转: 本页 HTTPS, 设备 HTTP, fetch 会被混合内容策略拦掉。 */
-        location.href = (k === 'ap') ? 'http://192.168.4.1/' : ('http://' + lan + '/');
+        /* 必须整页跳转: 本页 HTTPS, 设备 HTTP, fetch 会被混合内容策略拦掉。
+           ★ 带 ?picked=1 —— 跨源时 sessionStorage 不共享, 只能靠 URL 传"已选过" */
+        location.href = (k === 'ap') ? 'http://192.168.4.1/?picked=1'
+                                     : ('http://' + lan + '/?picked=1');
         return;
       }
       // 远端: 配置齐全直接连, 否则提示填密码(主界面的配置区就在下面)
