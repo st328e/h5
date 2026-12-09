@@ -1605,7 +1605,11 @@
       if (k === 'lang') {
         lang = (lang === 'zh') ? 'en' : 'zh';
         try { localStorage.setItem('pmu_lang', lang); } catch (err) {}
-        render();                                   // 只重建本层, 不动主界面
+        /* ★ 2026-12-09: 必须同时刷新主界面 —— 原来只重建了选择层, 用户点"远端"
+           留在本页时, 下面的控制界面还是旧语言(用户实测)。applyLang() 会把所有
+           T() 文本重设一遍; 跳转到设备页面的场景则由新页面读 localStorage 自动生效。 */
+        applyLang();
+        render();
         return;
       }
       sessionStorage.setItem('pick_done', '1');
@@ -1630,8 +1634,12 @@
            手机没网, 都会走到这里, 而不是让人对着一个空的控制界面乱点。 */
         showConnMask('正在连接云端…', false);
         cloudConnect();
+        /* ★ 判据必须是"收到设备 state", 不是 cli.connected ——
+           MQTT 连上 EMQX 只说明**服务器**通了, 设备关掉远程控制时照样能连上 broker,
+           于是永远等不到 state, 界面却以为连好了(2026-12-09 用户实测: 12 秒没报错)。
+           cloud.status 只在 cloudApplyState() 里赋值, 拿到它就是真收到设备数据了。 */
         setTimeout(function () {
-          if (!cloud.cli || !cloud.cli.connected) showConnMask('连接失败', true);
+          if (!cloud.status) showConnMask('连接失败', true);
         }, 12000);
       } else {
         cloudStatus('请填写设备 ID 与密码后连接');
