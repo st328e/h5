@@ -1426,12 +1426,14 @@
     var ccBox = $('cloudCfg');
     if (ccBox) ccBox.style.display = 'block';
     // 配置齐全就自动连; 缺密码就等用户填。
-    // ★ 2026-12-09: 先试局域网直连(如果记住过 IP 且此刻能通), 通了就完全不用云端;
-    //   不通才连 MQTT —— 满足"手机在同网络时走本地、不在才连外网"。
-    if ($('cDev').value && $('cUser').value && $('cPass').value) {
-      tryLanFirst(function (lanOk) {
-        if (!lanOk) cloudConnect();
-      });
+    // ★ 2026-12-09: **扫码进来(?dev=)不自动连** —— 由首页的"三选一"决定走哪条路,
+    //   否则会在选择层弹出前先偷偷连上云端, 用户选"热点/本地"时又要断开重连。
+    if (!/[?&]dev=/.test(location.search)) {
+      if ($('cDev').value && $('cUser').value && $('cPass').value) {
+        tryLanFirst(function (lanOk) {
+          if (!lanOk) cloudConnect();
+        });
+      }
     }
   }
   var cConnBtn = $('cConn');
@@ -1449,4 +1451,75 @@
   setInterval(refresh, POLL_MS);
   // 低频重拉本机身份: STA 状态/设备名变化自动生效(不用手动刷新页面)
   setInterval(loadSelf, DEV_POLL_MS);
+
+  /* ★ 2026-12-09: 扫码打开时, 首页先让用户选接入方式(热点 / 本地 / 远端)。
+     为什么不让程序自动选: 三种方式对应三个完全不同的地址, 而浏览器在 HTTPS 页面里
+     既不能 fetch HTTP 设备(混合内容限制)、也无法判断手机在哪个网络 —— 让用户选
+     比猜更可靠, 而且一次说清"该连哪个"。
+       · 热点连接: 192.168.4.1(设备自己发的 AP, 手机需先连 8CH-PMU-xxxx)
+       · 本地连接: 二维码里的 lan=<ip>(手机与设备在同一台路由器下)
+       · 远端连接: 云端 MQTT(任意网络, 需密码)
+     sessionStorage 记住本次会话已选, 刷新页面不再重复弹。 */
+  (function () {
+    var q = location.search;
+    if (!/[?&]dev=/.test(q)) return;                    // 不是扫码进来的, 不弹
+    if (sessionStorage.getItem('pick_done')) return;     // 本次会话已选过
+    var mm = /[?&]l(?:an)?=([0-9]{1,3}(?:\.[0-9]{1,3}){3})/.exec(q);
+    var lan = mm ? mm[1] : '';
+    var cfg = cloudLoadCfg();
+
+    var BTN = 'width:100%;padding:11px 10px;margin-bottom:9px;border:1px solid #d0d7de;' +
+              'border-radius:8px;background:#f6f8fa;color:#1f2328;font-size:15px;' +
+              'font-weight:600;cursor:pointer;text-align:center;';
+
+    var mask = document.createElement('div');
+    mask.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;' +
+      'background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;';
+    var box = document.createElement('div');
+    box.style.cssText = 'background:#fff;border-radius:12px;padding:18px;width:82%;' +
+      'max-width:330px;box-shadow:0 8px 32px rgba(0,0,0,.4);';
+
+    var html = '<div style="font-size:16px;font-weight:700;color:#1f2328;' +
+               'margin-bottom:4px;text-align:center">选择接入方式</div>' +
+               '<div style="font-size:11px;color:#888;margin-bottom:14px;text-align:center">' +
+               (cfg.dev || '') + '</div>';
+    html += '<button data-k="ap" style="' + BTN + '">热点连接' +
+            '<span style="font-size:11px;color:#888;font-weight:400;display:block;margin-top:2px">' +
+            '手机先连设备热点 8CH-PMU</span></button>';
+    if (lan) {
+      html += '<button data-k="lan" style="' + BTN + '">本地连接' +
+              '<span style="font-size:11px;color:#888;font-weight:400;display:block;margin-top:2px">' +
+              '手机与设备在同一 WiFi（' + lan + '）</span></button>';
+    }
+    html += '<button data-k="wan" style="' + BTN + '">远端连接' +
+            '<span style="font-size:11px;color:#888;font-weight:400;display:block;margin-top:2px">' +
+            '任意网络，需输入密码</span></button>' +
+            '<button data-k="cancel" style="width:100%;padding:8px;border:0;background:none;' +
+            'color:#888;font-size:13px;cursor:pointer">取消</button>';
+    box.innerHTML = html;
+
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button') : null;
+      if (!b) return;
+      var k = b.getAttribute('data-k');
+      if (k === 'cancel') { mask.parentNode.removeChild(mask); return; }
+      sessionStorage.setItem('pick_done', '1');
+      mask.parentNode.removeChild(mask);
+      if (k === 'ap' || k === 'lan') {
+        // 局域网直连: api() 走 fetch, 完全不碰 MQTT
+        apiBase = (k === 'ap') ? 'http://192.168.4.1' : ('http://' + lan);
+        cloud.on = false;
+        cloudStatus(k === 'ap' ? '热点直连' : '局域网直连');
+        loadSelf();
+        refresh();
+      } else {
+        // 远端: 配置齐全就直接连; 缺密码则把配置区露出来让用户填
+        if (cfg.dev && cfg.user && cfg.pass) cloudConnect();
+        else cloudStatus('请填写设备ID与密码后连接');
+      }
+    });
+
+    mask.appendChild(box);
+    document.body.appendChild(mask);
+  })();
 })();
