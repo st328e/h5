@@ -172,6 +172,15 @@
 
   // 语言：localStorage 优先；否则跟随浏览器语言（en 开头→英文，否则中文）。
   var lang = (function () {
+    /* ★ 2026-12-09: URL 参数 ?lang= 优先。
+       跨源跳转时 localStorage 不共享(github.io → 192.168.x.x), 在选择层里切的语言
+       到了设备页面就丢了, 所以跳转时把语言带在 URL 上。读进来后顺便写回本源的
+       localStorage, 之后在本页面内切页/刷新都还记得。 */
+    var m = /[?&]lang=(zh|en)/.exec(location.search);
+    if (m) {
+      try { localStorage.setItem('pmu_lang', m[1]); } catch (e) {}
+      return m[1];
+    }
     var saved = null;
     try { saved = localStorage.getItem('pmu_lang'); } catch (e) {}
     if (saved === 'zh' || saved === 'en') return saved;
@@ -704,7 +713,11 @@
      用户以为能控, 点了没反应。现在: 连云端期间盖一层"正在连接", 失败就明确报
      "连接失败", 不让人误以为设备在线。
      连上(收到 state)后自动撤掉 —— 见 cloud.cli.on('message') 里的 hideConnMask()。 */
-  function showConnMask(title, fail) {
+  function showConnMask(kind) {
+    var isEn = (lang === 'en');
+    var title = (kind === 'fail')
+      ? (isEn ? 'Connection Failed' : '连接失败')
+      : (isEn ? 'Connecting to cloud…' : '正在连接云端…');
     var m = document.getElementById('connMask');
     if (!m) {
       m = document.createElement('div');
@@ -715,14 +728,16 @@
       document.body.appendChild(m);
     }
     var html = '<div style="font-size:17px;font-weight:600;margin-bottom:10px">' + title + '</div>';
-    if (fail) {
+    if (kind === 'fail') {
       html += '<div style="font-size:13px;color:var(--sub);line-height:1.8">' +
-              '设备未上云<br>或「远程控制」已关闭</div>' +
+              (isEn ? 'Device is not online,<br>or Remote Control is turned off'
+                    : '设备未上云<br>或「远程控制」已关闭') + '</div>' +
               '<button id="connRetry" style="margin-top:22px;padding:10px 26px;border:0;' +
               'border-radius:8px;background:var(--accent);color:#06121a;font-size:14px;' +
-              'font-weight:600;cursor:pointer">重试</button>';
+              'font-weight:600;cursor:pointer">' + (isEn ? 'Retry' : '重试') + '</button>';
     } else {
-      html += '<div style="font-size:13px;color:var(--sub)">请稍候…</div>';
+      html += '<div style="font-size:13px;color:var(--sub)">' +
+              (isEn ? 'Please wait…' : '请稍候…') + '</div>';
     }
     m.innerHTML = html;
     m.style.display = 'flex';
@@ -1615,9 +1630,10 @@
       sessionStorage.setItem('pick_done', '1');
       if (k === 'ap' || k === 'lan') {
         /* 必须整页跳转: 本页 HTTPS, 设备 HTTP, fetch 会被混合内容策略拦掉。
-           ★ 带 ?picked=1 —— 跨源时 sessionStorage 不共享, 只能靠 URL 传"已选过" */
-        location.href = (k === 'ap') ? 'http://192.168.4.1/?picked=1'
-                                     : ('http://' + lan + '/?picked=1');
+           ★ 带 picked=1(跨源 sessionStorage 不共享) 和 lang=<当前语言>(同上,
+             不然后面打开的页面会退回默认语言)。 */
+        var dst = (k === 'ap') ? 'http://192.168.4.1/' : ('http://' + lan + '/');
+        location.href = dst + '?picked=1&lang=' + lang;
         return;
       }
       // 远端(2026-12-09): 设备页面 → 跳到外网域名页面; 已经在域名页面 → 直接连云端
@@ -1632,14 +1648,14 @@
       if (cfg.dev && cfg.user && cfg.pass) {
         /* 先盖"正在连接", 12 秒还没连上就报失败 —— 设备关掉远程控制 / 没上云 /
            手机没网, 都会走到这里, 而不是让人对着一个空的控制界面乱点。 */
-        showConnMask('正在连接云端…', false);
+        showConnMask('connecting');
         cloudConnect();
         /* ★ 判据必须是"收到设备 state", 不是 cli.connected ——
            MQTT 连上 EMQX 只说明**服务器**通了, 设备关掉远程控制时照样能连上 broker,
            于是永远等不到 state, 界面却以为连好了(2026-12-09 用户实测: 12 秒没报错)。
            cloud.status 只在 cloudApplyState() 里赋值, 拿到它就是真收到设备数据了。 */
         setTimeout(function () {
-          if (!cloud.status) showConnMask('连接失败', true);
+          if (!cloud.status) showConnMask('fail');
         }, 12000);
       } else {
         cloudStatus('请填写设备 ID 与密码后连接');
