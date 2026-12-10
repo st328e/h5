@@ -467,6 +467,16 @@
    *     若与设备的 PMU-XXXXXX 撞车, 会反复互踢, 表现为"连上就掉"。
    * ============================================================ */
   var CLOUD_KEY = 'pmu_cloud';
+  /* ★ 2026-12-09: 服务器地址 / 用户名 / 密码 **对所有设备固定**, 界面上不再让用户填,
+     只保留"设备 ID"一个输入框(手动输或扫码自填)。客户换机器时不用记密码。
+     ⚠ 用户名/密码必须与 EMQX 里配置的一致, 否则连不上 —— 下面两行按实际填写。
+     ⚠ 这三个值会随页面源码公开, 所以 EMQX 那边务必配 ACL: 即使共用账号,
+       也要限制每个 clientid 只能读写自己 topic 下的内容, 否则一台能控全场。 */
+  var CLOUD_HOST = 'wss://bba051be.ala.cn-shenzhen.emqxsl.cn:8084/mqtt';
+  /* 用户名/密码: 留空 = 沿用手机上已保存的(老用户不用重填);
+     填上 = 强制统一, 覆盖所有旧配置。你确定 EMQX 的统一账号后填这里即可。 */
+  var CLOUD_USER = '';
+  var CLOUD_PASS = '';
   /* ★ 默认 broker 地址: 所有设备共用同一朵云, 用户既不知道也不需要填。
      只在首次打开时作为默认值填入输入框, 用户仍可改(换云/换区域)。
      **换云只改这一行。** */
@@ -524,6 +534,11 @@
         cloudSaveCfg(c);
       }
     }
+    /* ★ 2026-12-09: 服务器固定用常量; 用户名/密码常量非空才覆盖, 空则沿用手机上存过的
+       (老用户之前连通过, localStorage 里有正确凭据, 不该因为改版让他重新输)。 */
+    c.host = CLOUD_HOST;
+    if (CLOUD_USER) c.user = CLOUD_USER;
+    if (CLOUD_PASS) c.pass = CLOUD_PASS;
     return c;
   }
   function cloudSaveCfg(c) {
@@ -619,14 +634,16 @@
   }
 
   function cloudConnect() {
+    /* ★ 2026-12-09: 服务器/账号/密码来自常量(界面上已无输入框), 只有设备 ID 是用户填的。
+       设备 ID 空则直接提示, 不要等到 MQTT 才报错。 */
     var cfg = {
-      host: ($('cHost').value || '').trim(),
-      dev:  ($('cDev').value  || '').trim().toUpperCase(),
-      user: ($('cUser').value || '').trim(),
-      pass: ($('cPass').value || '')
+      host: CLOUD_HOST,
+      dev:  (($('cDev') && $('cDev').value) || '').trim().toUpperCase(),
+      user: CLOUD_USER,
+      pass: CLOUD_PASS
     };
-    if (!cfg.host || !cfg.dev || !cfg.user) {
-      cloudStatus('地址、设备 ID、用户名都要填');
+    if (!cfg.host || !cfg.dev) {
+      cloudStatus('请填写设备 ID');
       return;
     }
     cloudSaveCfg(cfg);
@@ -1473,33 +1490,23 @@
   document.body.classList.remove('booting');
 
   /* 云端模式: 页面从公网站点打开时, 展开云端配置卡; 配置齐全就自动连。
-     局域网模式(从设备 IP 打开)下这块永远 hidden, 用户体验和以前完全一致。 */
+     局域网模式(从设备 IP 打开)下这块永远 hidden, 用户体验和以前完全一致。
+     ★ 2026-12-09: 服务器/账号/密码已改为常量(界面上没有输入框了), 这里只需回填设备 ID。 */
   if (cloudWanted()) {
     var cc = cloudLoadCfg();
-    /* 主机地址直接给默认值 —— 让用户手打 wss://xxx:8084/mqtt 纯属添乱 */
-    $('cHost').value = cc.host || CLOUD_DEFAULT_WSS;
-    if (cc.dev)  $('cDev').value  = cc.dev;
-    if (cc.user) $('cUser').value = cc.user;
-    if (cc.pass) $('cPass').value = cc.pass;
+    if (cc.dev) $('cDev').value = cc.dev;
 
-    /* 用户名必须等于设备 ID: 云端 ACL 靠 %u 占位符匹配 topic, 两者不一致就连不通。
-       所以让用户名自动跟随设备 ID, 用户只需要填设备 ID。
-       一旦用户手动改过用户名, 就不再覆盖(允许特殊账号)。 */
-    var userTouched = false;
-    $('cUser').addEventListener('input', function () { userTouched = true; });
+    // 设备 ID 自动转大写, 避免手输小写连不上
     $('cDev').addEventListener('input', function () {
       var v = ($('cDev').value || '').trim().toUpperCase();
       $('cDev').value = v;
-      if (!userTouched) $('cUser').value = v;
     });
 
     var ccBox = $('cloudCfg');
     if (ccBox) ccBox.style.display = 'block';
-    // 配置齐全就自动连; 缺密码就等用户填。
-    // ★ 2026-12-09: **扫码进来(?dev=)不自动连** —— 由首页的"三选一"决定走哪条路,
-    //   否则会在选择层弹出前先偷偷连上云端, 用户选"热点/本地"时又要断开重连。
+    // 有设备 ID 就自动连; 扫码进来(?dev=)不自动连 —— 由首页"三选一"决定走哪条路
     if (!/[?&]dev=/.test(location.search)) {
-      if ($('cDev').value && $('cUser').value && $('cPass').value) {
+      if ($('cDev').value) {
         tryLanFirst(function (lanOk) {
           if (!lanOk) cloudConnect();
         });

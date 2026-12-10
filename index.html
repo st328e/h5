@@ -28,22 +28,16 @@
   </header>
 
   <main>
-    <!-- 云端连接（仅 MQTT 模式显示：页面不是从设备局域网打开时） -->
+    <!-- 云端连接（仅 MQTT 模式显示：页面不是从设备局域网打开时）
+         ★ 2026-12-09: 服务器地址 / 用户名 / 密码对所有设备固定, 已写死在 app.js 的
+           CLOUD_HOST / CLOUD_USER / CLOUD_PASS 里, 界面不再暴露。
+           这里只留"设备 ID"一个输入框 —— 手动输入或扫码自动填。 -->
     <section class="card" id="cloudCfg" style="display:none">
       <div class="dev-head">
         <h2 id="hCloud">云端连接</h2>
       </div>
       <div class="dev-add" style="margin-bottom:8px">
-        <input id="cHost" placeholder="wss://xxx.emqxsl.cn:8084/mqtt" />
-      </div>
-      <div class="dev-add" style="margin-bottom:8px">
-        <input id="cDev" placeholder="设备 ID，如 PMU-A784AE" />
-      </div>
-      <div class="dev-add" style="margin-bottom:8px">
-        <input id="cUser" placeholder="用户名" />
-      </div>
-      <div class="dev-add" style="margin-bottom:8px">
-        <input id="cPass" type="password" placeholder="密码" />
+        <input id="cDev" placeholder="设备 ID（扫码自动填，也可手输 PMU-XXXXXX）" />
       </div>
       <div class="dev-add">
         <button id="cConn" type="button">连接</button>
