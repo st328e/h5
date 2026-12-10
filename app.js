@@ -473,10 +473,13 @@
      ⚠ 这三个值会随页面源码公开, 所以 EMQX 那边务必配 ACL: 即使共用账号,
        也要限制每个 clientid 只能读写自己 topic 下的内容, 否则一台能控全场。 */
   var CLOUD_HOST = 'wss://bba051be.ala.cn-shenzhen.emqxsl.cn:8084/mqtt';
-  /* 用户名/密码: 留空 = 沿用手机上已保存的(老用户不用重填);
-     填上 = 强制统一, 覆盖所有旧配置。你确定 EMQX 的统一账号后填这里即可。 */
-  var CLOUD_USER = '';
-  var CLOUD_PASS = '';
+  /* ★ 2026-12-10 用户确认的规则:
+       · 用户名 = 设备 ID(PMU-XXXXXX), 每台不同 —— 所以 CLOUD_USER 留空, 代码里用 dev 兜底;
+       · 密码 = 所有设备统一, 写死在下面。
+     ⚠ 密码随源码公开, EMQX 侧必须用 ACL 限制: clientid 只能读写自己的 topic,
+       否则知道密码的人可以控制任意设备。 */
+  var CLOUD_USER = '';              /* 空 = 用设备 ID 当用户名 */
+  var CLOUD_PASS = '8CHPMU1111';    /* 所有设备统一 */
   /* ★ 默认 broker 地址: 所有设备共用同一朵云, 用户既不知道也不需要填。
      只在首次打开时作为默认值填入输入框, 用户仍可改(换云/换区域)。
      **换云只改这一行。** */
@@ -534,11 +537,11 @@
         cloudSaveCfg(c);
       }
     }
-    /* ★ 2026-12-09: 服务器固定用常量; 用户名/密码常量非空才覆盖, 空则沿用手机上存过的
-       (老用户之前连通过, localStorage 里有正确凭据, 不该因为改版让他重新输)。 */
+    /* ★ 2026-12-09: 服务器固定用常量; 用户名默认取设备 ID(EMQX 那边就是按设备 ID 建的账号),
+       密码统一用常量。CLOUD_USER 非空时可强制覆盖(特殊账号)。 */
     c.host = CLOUD_HOST;
-    if (CLOUD_USER) c.user = CLOUD_USER;
-    if (CLOUD_PASS) c.pass = CLOUD_PASS;
+    c.user = CLOUD_USER || (c.dev || '');
+    c.pass = CLOUD_PASS || c.pass || '';
     return c;
   }
   function cloudSaveCfg(c) {
@@ -639,9 +642,10 @@
     var cfg = {
       host: CLOUD_HOST,
       dev:  (($('cDev') && $('cDev').value) || '').trim().toUpperCase(),
-      user: CLOUD_USER,
+      user: '',      /* 下面按"用户名 = 设备 ID"填 */
       pass: CLOUD_PASS
     };
+    cfg.user = CLOUD_USER || cfg.dev;
     if (!cfg.host || !cfg.dev) {
       cloudStatus('请填写设备 ID');
       return;
