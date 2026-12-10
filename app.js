@@ -11,7 +11,11 @@
   'use strict';
 
   var CH_COUNT = 8;
-  var POLL_MS = 1000;
+  /* ★ 2026-12-10: 3000 -> 1500。
+     3 秒太慢: 时序启动时 8 路继电器按 8ms 一路依次吸合(全程约 64ms),
+     3 秒一次采样必然跳过好几路, 用户看到的就是"2 个通道同时变化"。
+     1500 是折中: 状态跟得上肉眼, 又不至于像 1 秒那样和页面资源抢单连接。 */
+  var POLL_MS = 1500;
   /* 本机身份(/api/device)的重拉周期: 比状态轮询慢得多。
      为什么需要: 两个变化必须"自己"反映到页面, 不能要求用户手动刷新 ——
        ① STA 中途连上/断开路由器(决定「切换设备」显隐);
@@ -1528,7 +1532,10 @@
   try { devSelKey = localStorage.getItem(SELF_KEY) || ''; } catch (e) { devSelKey = ''; }
   apiBase = devSelKey ? ('http://' + devSelKey) : '';
   loadSelf();                       // 拉本机身份(设备卡 + 设备簿置顶项 + 标题)
-  refresh();
+  /* ★ 2026-12-10: 首次刷新推迟 600ms。
+     原来 app.js 一执行完就 refresh(), 此时浏览器可能还在下载图标/manifest,
+     ESP 单连接下这次请求会把页面资源挤到后面, 首屏更慢。等资源都落定再请求。 */
+  setTimeout(refresh, 600);
   setInterval(refresh, POLL_MS);
   // 低频重拉本机身份: STA 状态/设备名变化自动生效(不用手动刷新页面)
   setInterval(loadSelf, DEV_POLL_MS);
@@ -1667,9 +1674,12 @@
       if (mask.parentNode) mask.parentNode.removeChild(mask);
       if (!/github\.io$/.test(location.hostname)) {
         // 本地页面(设备托管): 带设备 ID 跳到公网 H5, 密码到那边填。
+        // 设备 ID 优先用 URL 带来的, 否则用 loadSelf() 从 /api/device 拿到的本机身份
+        // (从设备页面直接打开时 localStorage 里可能还没有 dev)。
         // picked=1 防止跨源后 sessionStorage 丢标记、再弹一次选择层。
+        var _d = cfg.dev || (selfDev && selfDev.id) || '';
         location.href = 'https://st328e.github.io/h5/?dev=' +
-                        encodeURIComponent(cfg.dev || '') + '&picked=1';
+                        encodeURIComponent(_d) + '&picked=1';
         return;
       }
       if (cfg.dev && cfg.user && cfg.pass) {
