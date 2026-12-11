@@ -829,10 +829,23 @@
   function api(path, method) {
     if (cloud.on) return cloudApi(path);
     function once() {
-      return fetch(apiUrl(path), { method: method || 'GET', mode: apiBase ? 'cors' : 'same-origin' }).then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      });
+      /* ★ 2026-12-11: 必须带超时。fetch 的默认超时长达数分钟, ESP 忙/半连接时
+         请求会一直 pending; 而状态轮询是 promise 串行的, **一个挂起就把整条链
+         停住** —— 表现就是"继电器一路一路在动, 按钮完全不动", 直到用户再操作。
+         (原来用 setInterval 时不会停, 因为定时器照样触发; 改成串行后才有这个坑。) */
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var to = null, done = false;
+      var finish = function () { if (!done) { done = true; if (to) clearTimeout(to); } };
+      if (ctrl) to = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 2500);
+      return fetch(apiUrl(path), {
+        method: method || 'GET',
+        mode: apiBase ? 'cors' : 'same-origin',
+        signal: ctrl ? ctrl.signal : undefined
+      }).then(function (r) {
+        if (!r.ok) { finish(); throw new Error('HTTP ' + r.status); }
+        return r.json().then(function (j) { finish(); return j; },
+                             function (e) { finish(); throw e; });
+      }, function (e) { finish(); throw e; });
     }
     return once().catch(function () {
       return new Promise(function (res, rej) {
@@ -1310,9 +1323,13 @@
       var dt = now - seqAnim.lastT;
       /* 只用 dn==1 的样本更新间隔估计 —— 那是唯一可靠的"一路走多久"测量;
          dn>=2 说明这次采样跨了多路(ESP 1 秒采样与通道间隔不同相), 用它估会把
-         动画速度拉快, 反而更像"成对跳"。平滑滤波避免 estT 剧烈抖动。 */
-      if (dn === 1 && dt >= 200 && dt <= 4000) {
+         动画速度拉快, 反而更像"成对跳"。
+         dt 上限收紧到 1500ms: 命令在途(busy)或 ESP 卡顿时会出现 2~4 秒的空档,
+         用那种样本会把 estT 学成 2 秒以上, 动画慢到"完全跟不上继电器"。 */
+      if (dn === 1 && dt >= 200 && dt <= 1500) {
         seqAnim.estT = Math.round(seqAnim.estT * 0.5 + dt * 0.5);
+        if (seqAnim.estT < 150) seqAnim.estT = 150;
+        if (seqAnim.estT > 2000) seqAnim.estT = 2000;
       }
     }
     seqAnim.lastN = n; seqAnim.lastT = now;
@@ -1327,9 +1344,14 @@
     seqAnim.on = true;
     seqAnim.target = null;
     seqAnim.lastN = -1; seqAnim.lastT = 0;
+    /* ★ 2026-12-11: 清掉所有通道的"本地乐观写入"标记。
+       上一轮全开/全关/单通道留下的标记会让 seqSetTarget 的 SETTLE 保护把目标
+       锁在旧值上(3 秒内), 动画就拿不到真实掩码 —— 表现为"时序在跑但按钮不动"。
+       新一轮时序开始时, 这些旧标记必须作废。 */
+    for (var i = 0; i < CH_COUNT; i++) relayLocalTs[i] = 0;
     /* estT 保留上一次学到的值: 同一台设备的通道间隔是固定的, 第二次点启动
-       就能直接用正确节奏, 不必再从头适应。只有从没用过时才给 900ms 起步值。 */
-    if (!seqAnim.estT) seqAnim.estT = 900;
+       就能直接用正确节奏, 不必再从头适应。只有从没用过或学坏了才回退 900ms。 */
+    if (!seqAnim.estT || seqAnim.estT < 150 || seqAnim.estT > 2500) seqAnim.estT = 900;
     seqQuiet = 0;
     seqLastChangeMs = Date.now();
     seqFastUntil = Date.now() + 180000;     // 加速窗口硬上限(靠静默时间提前退出)
@@ -1360,14 +1382,11 @@
           /* 时序进行中: 交给插值动画逐路推进。这里**不能**逐路硬赋值 ——
              一次赋值就是"跳两路", 正是用户看到 2/3、4/5、6/7 成对变色的原因。 */
           seqSetTarget(s.relays);
-          /* 按**静默时长**判定, 而不是"静默了几次轮询" —— 通道延时是用户自定义的
-             (5 秒到 60 秒都可能), 次数阈值会随轮询周期漂移, 时间阈值不会。
-             ①静默 20s 且动画已追上 → 退出加速(回 1.5s), 动画保留;
-             ②静默 150s → 才算时序结束, 彻底退出(恢复 SETTLE 保护)。 */
+          /* 动画已追上真实、且静默 15 秒 ⇒ 时序要么结束、要么进入长延时。
+             两种情况下都不再需要插值(后续每次只变 1 路, 硬赋值就够),
+             所以直接彻底退出 —— 也避免 seqAnim.on 长时间挂着影响单通道操作。 */
           if (!seqAnim.timer) {
-            var quietMs = Date.now() - seqLastChangeMs;
-            if (quietMs > 150000) { seqStop(); seqFastUntil = 0; }
-            else if (quietMs > 20000) { seqFastUntil = 0; }
+            if ((Date.now() - seqLastChangeMs) > 15000) { seqStop(); seqFastUntil = 0; }
           }
         } else {
           var changed = false;
@@ -1670,9 +1689,19 @@
     var fast = (Date.now() < seqFastUntil) || runState;
     pollTimer = setTimeout(function () {
       pollTimer = null;
+      var done = false, guard = null;
+      var next = function () {
+        if (done) return;
+        done = true;
+        if (guard) clearTimeout(guard);
+        pollLoop();
+      };
+      /* ★ 兜底: 不管 refresh 的 promise 有没有结果, 3 秒后必须继续下一轮。
+         否则一次挂起的请求就能让轮询永久停摆(按钮再不更新)。 */
+      guard = setTimeout(next, 3000);
       var p = refresh();
-      if (p && p.then) p.then(pollLoop, pollLoop);
-      else pollLoop();
+      if (p && p.then) p.then(next, next);
+      else next();
     }, fast ? POLL_FAST : POLL_SLOW);
   }
   pollLoop();
