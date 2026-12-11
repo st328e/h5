@@ -242,7 +242,8 @@
   var POLL_FAST = 400;       // 时序期间轮询周期(必须 <= ESP 的 1000ms 采样)
   var pollTimer = null;
   var seqFastUntil = 0;      // 时序加速窗口截止时刻; 0 = 不在加速
-  var seqQuiet = 0;          // 加速期间连续"无变化"的轮询次数(用于自动退出)
+  var seqQuiet = 0;          // 加速期间连续"无变化"的轮询次数(仅用于日志/兼容)
+  var seqLastChangeMs = 0;   // 最近一次真实数量变化的时刻(按时间判定退出, 与轮询次数无关)
   var seqAnim = { on: false, shown: 0, lastN: -1, lastT: 0, estT: 900, timer: null };
 
   var alarmActive = false;                       // 当前是否处于电压报警（边沿检测用）
@@ -1311,7 +1312,8 @@
     }
     seqAnim.lastN = n; seqAnim.lastT = now;
     seqAnim.target = tgt;
-    seqQuiet = (n === seqAnim.shown) ? (seqQuiet + 1) : 0;
+    if (n !== seqAnim.shown) { seqQuiet = 0; seqLastChangeMs = now; }
+    else { seqQuiet++; }
     seqAnim.shown = n;
     if (!seqAnim.timer) seqTick();          // 有差异就开跑, 已追上则什么也不做
   }
@@ -1324,7 +1326,8 @@
        就能直接用正确节奏, 不必再从头适应。只有从没用过时才给 900ms 起步值。 */
     if (!seqAnim.estT) seqAnim.estT = 900;
     seqQuiet = 0;
-    seqFastUntil = Date.now() + 180000;     // 加速窗口硬上限(靠 seqQuiet 提前退出)
+    seqLastChangeMs = Date.now();
+    seqFastUntil = Date.now() + 180000;     // 加速窗口硬上限(靠静默时间提前退出)
     /* ★ 立即重排调度: 下一拍原本可能是 1500ms 后才到, 而通道间隔只有几百毫秒,
        醒来时继电器已经动作了 4~5 路 —— 这正是"按钮不随继电器、最后一起变色"的根因。 */
     pollLoop();
@@ -1352,12 +1355,14 @@
           /* 时序进行中: 交给插值动画逐路推进。这里**不能**逐路硬赋值 ——
              一次赋值就是"跳两路", 正是用户看到 2/3、4/5、6/7 成对变色的原因。 */
           seqSetTarget(s.relays);
-          /* 两级退出, 避免长间隔时序(如每路 20 秒)被误判成"已结束"而中途停掉动画:
-             ①静默 15 拍(≈6s)且动画已追上 → 只退出加速(回 1.5s 轮询), 动画保留;
-             ②静默 60 拍 → 才算时序真的结束, 彻底退出(恢复逐路硬赋值的 SETTLE 保护)。 */
+          /* 按**静默时长**判定, 而不是"静默了几次轮询" —— 通道延时是用户自定义的
+             (5 秒到 60 秒都可能), 次数阈值会随轮询周期漂移, 时间阈值不会。
+             ①静默 20s 且动画已追上 → 退出加速(回 1.5s), 动画保留;
+             ②静默 150s → 才算时序结束, 彻底退出(恢复 SETTLE 保护)。 */
           if (!seqAnim.timer) {
-            if (seqQuiet >= 60) { seqStop(); seqFastUntil = 0; }
-            else if (seqQuiet >= 15) { seqFastUntil = 0; }
+            var quietMs = Date.now() - seqLastChangeMs;
+            if (quietMs > 150000) { seqStop(); seqFastUntil = 0; }
+            else if (quietMs > 20000) { seqFastUntil = 0; }
           }
         } else {
           var changed = false;
