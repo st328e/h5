@@ -1277,7 +1277,12 @@
     var diff = 0, i;
     for (i = 0; i < CH_COUNT; i++) { if (relayState[i] !== tgt[i]) diff++; }
     if (diff === 0) { seqAnim.timer = null; return; }
-    var wait = (diff > 2) ? Math.max(120, Math.round(seqAnim.estT / 3)) : seqAnim.estT;
+    /* 追赶节奏分档: 落后 1~2 路按正常间隔(标准逐路观感); 3~4 路略快;
+       >4 路才快速追。原来一律 estT/3(≈300ms 一步), 5 步只要 1.5 秒,
+       看起来仍然像"同时变色"。 */
+    var wait = seqAnim.estT;
+    if (diff > 4)      wait = Math.max(150, Math.round(seqAnim.estT / 3));
+    else if (diff > 2) wait = Math.max(180, Math.round(seqAnim.estT / 2));
     for (i = 0; i < CH_COUNT; i++) {
       if (relayState[i] !== tgt[i]) {
         relayState[i] = tgt[i];
@@ -1313,10 +1318,16 @@
 
   function seqStart() {
     seqAnim.on = true;
+    seqAnim.target = null;
     seqAnim.lastN = -1; seqAnim.lastT = 0;
-    seqAnim.estT = 900;                     // 首次估计值: 常见配置在 0.5~1 秒/路
+    /* estT 保留上一次学到的值: 同一台设备的通道间隔是固定的, 第二次点启动
+       就能直接用正确节奏, 不必再从头适应。只有从没用过时才给 900ms 起步值。 */
+    if (!seqAnim.estT) seqAnim.estT = 900;
     seqQuiet = 0;
     seqFastUntil = Date.now() + 180000;     // 加速窗口硬上限(靠 seqQuiet 提前退出)
+    /* ★ 立即重排调度: 下一拍原本可能是 1500ms 后才到, 而通道间隔只有几百毫秒,
+       醒来时继电器已经动作了 4~5 路 —— 这正是"按钮不随继电器、最后一起变色"的根因。 */
+    pollLoop();
   }
 
   function seqStop() {
@@ -1326,7 +1337,12 @@
   }
 
   function refresh() {
-    if (busy) return;                 // 命令在途时不抢桥，避免和点击冲突导致误报
+    /* 命令在途时跳过轮询, 避免和点击冲突导致误报。
+       ★ 但时序期间必须放行: 点启动后 busy 会持续到 /api/start 返回, 这段正是
+       继电器最密集动作的时刻; 若此时停摆, 解除后一次拿到"已经开了 4~5 路"的
+       终态, 动画只能一口气追上 —— 就是用户看到的"继电器动完了按钮才一起变色"。
+       放行是安全的: ESP 的 /api/status 只读内存缓存、立即返回, 不占串口桥。 */
+    if (busy && !seqAnim.on) return;
     return api('/api/status').then(function (s) {
       /* 仅当 GD32 真正回包(ready)时，才用服务器状态覆盖本地；否则某次
          轮询错过(ESP 桥缓存仍返上次值)不会把通道/启动键刷成灰色或闪变。 */
@@ -1630,14 +1646,20 @@
      时序启动/关闭期间(seqFastUntil 未到, 或 run 正在跑)用 400ms —— 必须比 ESP 的
      1000ms 采样更快, 否则每次都会漏掉中间几路, 视觉上就是"成对变色"。
      用 refresh() 的 promise 串起来, 慢响应时不会堆叠请求(ESP 单连接扛不住并发)。 */
-  (function pollLoop() {
+  /* ★ 2026-12-11: 改成函数声明(原来是立即执行的函数表达式), 这样 seqStart() 能在
+     "点下启动"的瞬间重排调度 —— 否则下一拍早在点按之前就定成 1500ms 了, 等到它
+     醒来时继电器已经动作了 4~5 路。每次进入都先清掉旧定时器, 保证全局只有一条链。 */
+  function pollLoop() {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     var fast = (Date.now() < seqFastUntil) || runState;
     pollTimer = setTimeout(function () {
+      pollTimer = null;
       var p = refresh();
       if (p && p.then) p.then(pollLoop, pollLoop);
       else pollLoop();
     }, fast ? POLL_FAST : POLL_SLOW);
-  })();
+  }
+  pollLoop();
   // 低频重拉本机身份: STA 状态/设备名变化自动生效(不用手动刷新页面)
   setInterval(loadSelf, DEV_POLL_MS);
 
