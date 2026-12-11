@@ -1303,7 +1303,7 @@
        ⚠ 不能压太短: 时序期间 ESP 要同时应付串口桥和 HTTP, 响应可能 1.5~2 秒,
        之前压到 1.2 秒导致**每次都超时**, 表现为"连接失败且不恢复"(用户实测)。
        2.2 秒能覆盖最坏情况; 真挂了由轮询兜底(3 秒)接手, 不会卡死。 */
-    return api('/api/status', 'GET', { noRetry: true, timeout: 2200 }).then(function (s) {
+    return api('/api/status', 'GET', { noRetry: true, timeout: 3000 }).then(function (s) {
       /* 仅当 GD32 真正回包(ready)时，才用服务器状态覆盖本地；否则某次
          轮询错过(ESP 桥缓存仍返上次值)不会把通道/启动键刷成灰色或闪变。 */
       var now = Date.now();
@@ -1370,8 +1370,8 @@
         loadSelf();
         return;
       }
-      if (failMs < 3000) return;
-      if (failMs < 10000) { setLink(false, T('reconnecting')); return; }
+      if (failMs < 5000) return;
+      if (failMs < 20000) { setLink(false, T('reconnecting')); return; }
       /* 远程目标不可达时, 明确提示是哪台设备掉线, 而不是笼统"连接失败" ——
          否则用户会以为是自己这台设备坏了。设备列表仍可点"本机"切回。 */
       if (devSelKey) setLink(false, T('connFail') + ' · ' + targetLabel());
@@ -1650,7 +1650,7 @@
       /* ★ 兜底: 不管 refresh 的 promise 有没有结果, 3 秒后必须继续下一轮。
          ⚠ 必须**大于**轮询自身的超时(2.2s), 否则兜底先触发, 会叠出并发请求
          (ESP 单连接扛不住并发, 反而更慢)。只有 abort 失效(老浏览器)时它才起作用。 */
-      guard = setTimeout(next, 3000);
+      guard = setTimeout(next, 4000);
       var p = refresh();
       if (p && p.then) p.then(next, next);
       else next();
