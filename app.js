@@ -1297,9 +1297,14 @@
 
   /* 每轮轮询把真实掩码交给动画: 顺带用"两次真实更新的间隔 ÷ 变化位数"估计通道间隔。 */
   function seqSetTarget(relays) {
-    var tgt = [], n = 0;
-    for (var i = 0; i < CH_COUNT; i++) { tgt[i] = relays[i] ? 1 : 0; if (tgt[i]) n++; }
-    var now = Date.now();
+    var tgt = [], n = 0, now = Date.now();
+    for (var i = 0; i < CH_COUNT; i++) {
+      var v = relays[i] ? 1 : 0;
+      /* 双保险: 即使某条路径漏了 seqStop, 这里也不拿"本地刚点过、服务器还没跟上"
+         的旧值当目标 —— 否则就是用户看到的 绿→灰→绿 / 灰→绿→灰 闪变。 */
+      if ((now - relayLocalTs[i]) < SETTLE_MS && v !== relayState[i]) v = relayState[i];
+      tgt[i] = v; if (v) n++;
+    }
     if (seqAnim.lastN >= 0 && seqAnim.lastT > 0) {
       var dn = Math.abs(n - seqAnim.lastN);
       var dt = now - seqAnim.lastT;
@@ -1417,6 +1422,11 @@
   function toggleRelay(ch) {
     if (busy) return;                 // 在途锁：快按被忽略，不叠加请求
     if (chDebounce[ch]) return;       // 同一通道 400ms 内只认一次
+    /* ★ 2026-12-11 修回归: 手动点单通道必须打断时序动画。
+       否则 refresh 走 seqSetTarget 分支(该分支不做 SETTLE 保护), 会拿 ESP 里
+       滞后一轮的旧掩码当目标, 把刚点亮的通道拉回去 —— 表现为"绿→灰→绿"
+       (关闭时"灰→绿→灰")。手动操作本身就是"时序让位"的信号。 */
+    seqStop(); seqFastUntil = 0;
     chDebounce[ch] = true;
     setTimeout(function () { chDebounce[ch] = false; }, 400);
     var on = relayState[ch - 1] === 1;
@@ -1493,6 +1503,7 @@
 
   function applyMode(idx) {
     if (busy) return;
+    seqStop(); seqFastUntil = 0;      // 切模式是瞬时动作, 同样让时序动画让位
     var prev = selectedMode;
     // 乐观更新：点击立即高亮选中，不等 fetch 往返。
     // SELMODE 只装载不运行，UI 选中态与后端 current_mode 一致；标记本地写入时间戳，
