@@ -39,6 +39,7 @@
       connecting: '连接中…',
       connected: '已连接 · 客户端 %d',
       connFail: '连接失败',
+      reconnecting: '重连中…',
       meterReady: '计量就绪',
       meterNotReady: '计量未就绪',
       seqRunning: '时序运行中',
@@ -105,6 +106,7 @@
       connecting: 'Connecting…',
       connected: 'Connected · clients %d',
       connFail: 'Connection failed',
+      reconnecting: 'Reconnecting…',
       meterReady: 'Meter ready',
       meterNotReady: 'Meter not ready',
       seqRunning: 'Sequence running',
@@ -1338,12 +1340,15 @@
       pollFail = 0;                     // 成功一次就清零容错计数
       setLink(true, T('connected', clients));
     }).catch(function (e) {
-      /* ★ 2026-12-11: 连续失败才报"连接失败"。
-         单次失败在 ESP 单连接上是正常的(时序期间串口桥忙、HTTP 排队一拍),
-         立刻显示断开会让用户以为掉线(实测: 启停和点通道时"经常连接失败")。
-         3 次 × 250ms ≈ 750ms 的容忍窗口, 真断了才会报。 */
+      /* ★ 2026-12-11: 分三档, 而不是"失败就报断开"。
+         ESP 单连接 + 单核, 时序期间串口桥忙时 HTTP 会慢几秒 —— 用户实测
+         "连接失败后等几秒又恢复", 说明是短暂拥塞而非真断线。
+         ① 1~2 次(≈0.6s): 不动, 保持上次状态(偶发丢一拍完全无感)
+         ② 3~9 次(≈3s)  : 显示"重连中…"(灰色, 不吓人)
+         ③ ≥10 次       : 才显示"连接失败" */
       pollFail++;
       if (pollFail < 3) return;
+      if (pollFail < 10) { setLink(false, T('reconnecting')); return; }
       /* 远程目标不可达时, 明确提示是哪台设备掉线, 而不是笼统"连接失败" ——
          否则用户会以为是自己这台设备坏了。设备列表仍可点"本机"切回。 */
       if (devSelKey) setLink(false, T('connFail') + ' · ' + targetLabel());
