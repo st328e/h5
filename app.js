@@ -12,9 +12,9 @@
 
   var CH_COUNT = 8;
   /* ★ 2026-12-10: 固定周期已废弃, 改为自适应(POLL_SLOW / POLL_FAST, 见文件后部 pollLoop)。
-     固定周期解决不了"成对变色": 两级串联采样(ESP 1000ms 拉 GD32 + H5 拉 ESP)叠加后,
-     通道间隔约 0.75~1 秒时每次采样必然跳过一路。真正的解法是时序期间加速到 400ms
-     并把台阶插值成逐路动画(seqSetTarget), 而不是单纯调小这个数字。 */
+     固定周期解决不了"跳路": 两级串联采样(ESP 拉 GD32 + H5 拉 ESP)叠加后, 通道间隔
+     约 0.75~1 秒时每次采样必然跨过一路。现在靠 GD32 主动上报 "WCHG" 让 ESP 缓存
+     永远最新, H5 只做高频取值, 不做插值推算。 */
   /* 本机身份(/api/device)的重拉周期: 比状态轮询慢得多。
      为什么需要: 两个变化必须"自己"反映到页面, 不能要求用户手动刷新 ——
        ① STA 中途连上/断开路由器(决定「切换设备」显隐);
@@ -229,22 +229,18 @@
   var busy = false;                             // 命令在途锁：避免快按叠加 + 轮询抢桥
   var SETTLE_MS = 3000;                         // 乐观写入后最多信任本地这么久；服务器值一旦匹配即提前释放
 
-  /* ===== 时序过程的可视化(2026-12-10) =====
-     现象: 时序启动/关闭时, 按钮成对变色(2/3、4/5、6/7), 且与继电器差 1 秒多。
-     根因是**两级串联采样**: ESP 每 1000ms 拉一次 GD32 的 STATUS, H5 每 1500ms 拉一次
-     ESP 的 /api/status ⇒ 最坏 2.5 秒才看到一次真实状态。若通道间隔约 0.75~1 秒,
-     每次采样就跳过一路, 看起来"两路一起变"。
-     解决: ①时序期间把 H5 轮询提到 400ms(不再比 ESP 慢, 不再漏帧);
-           ②把 1 秒一次的"台阶"在两次真实更新之间**插值**成逐路动画 ——
-             真实已开数永远是上界, 动画只在其下方逐路推进, 绝不超前后回退。
-     只在 setStart() 时启用; 全开/全关/单通道/模式不走这里(它们本来就快)。 */
+  /* ===== 状态刷新节奏(2026-12-11 定案: 不做前端动画) =====
+     曾经试过"插值动画"(把 1 秒的采样台阶铺成逐路)。问题: 动画是**推算**出来的,
+     一旦推算节奏与真实错开, 就变成"按钮和继电器完全不同步" —— 比跳路更糟。
+     现在改成**只显示真实状态**:
+       · GD32 掩码一变就主动上报 "WCHG <mask>"(drv_seq.c);
+       · ESP 收到立刻写缓存(parseStatus 旁路), 不等 STATUS 轮询;
+       · H5 用 250ms 高频取 /api/status —— 拿到什么就画什么, 不做任何插值。
+     延迟 = GD32 上报(即时) + ESP 缓存(即时) + H5 轮询(≤250ms)。 */
   var POLL_SLOW = 1500;      // 常态轮询周期
-  var POLL_FAST = 400;       // 时序期间轮询周期(必须 <= ESP 的 1000ms 采样)
+  var POLL_FAST = 250;       // 启停动作期间轮询周期(必须 <= ESP 的采样能力)
   var pollTimer = null;
-  var seqFastUntil = 0;      // 时序加速窗口截止时刻; 0 = 不在加速
-  var seqQuiet = 0;          // 加速期间连续"无变化"的轮询次数(仅用于日志/兼容)
-  var seqLastChangeMs = 0;   // 最近一次真实数量变化的时刻(按时间判定退出, 与轮询次数无关)
-  var seqAnim = { on: false, shown: 0, lastN: -1, lastT: 0, estT: 900, timer: null };
+  var seqFastUntil = 0;      // 快速轮询窗口截止时刻; 0 = 不在加速
 
   var alarmActive = false;                       // 当前是否处于电压报警（边沿检测用）
   var alarmOsc = null, alarmGain = null, alarmBeepTimer = null, alarmVibTimer = null;
@@ -1280,115 +1276,18 @@
     });
   }
 
-  /* 把目标掩码逐位"走"过去(每次只翻一路)，用于把 1 秒一次的台阶插值成逐路动画。
-     真实值永远是上界: 动画只会落后于真实, 绝不会超前(不会出现"亮了又灭"的假象)。 */
-  function seqTick() {
-    var tgt = seqAnim.target;
-    if (!tgt) { seqAnim.timer = null; return; }
-    /* 落后量: 真实已经走到目标, 动画还没跟上多少路。
-       落后 <=2 路按估计间隔正常节奏走(看起来就是逐路);
-       落后更多说明真实一下跳了好几路, 加速追(否则时序都结束了按钮还在一个个亮)。 */
-    var diff = 0, i;
-    for (i = 0; i < CH_COUNT; i++) { if (relayState[i] !== tgt[i]) diff++; }
-    if (diff === 0) { seqAnim.timer = null; return; }
-    /* 追赶节奏分档: 落后 1~2 路按正常间隔(标准逐路观感); 3~4 路略快;
-       >4 路才快速追。原来一律 estT/3(≈300ms 一步), 5 步只要 1.5 秒,
-       看起来仍然像"同时变色"。 */
-    var wait = seqAnim.estT;
-    if (diff > 4)      wait = Math.max(150, Math.round(seqAnim.estT / 3));
-    else if (diff > 2) wait = Math.max(180, Math.round(seqAnim.estT / 2));
-    for (i = 0; i < CH_COUNT; i++) {
-      if (relayState[i] !== tgt[i]) {
-        relayState[i] = tgt[i];
-        renderRelays();
-        seqAnim.timer = setTimeout(seqTick, wait);
-        return;
-      }
-    }
-    seqAnim.timer = null;
-  }
-
-  /* 每轮轮询把真实掩码交给动画: 顺带用"两次真实更新的间隔 ÷ 变化位数"估计通道间隔。 */
-  function seqSetTarget(relays) {
-    var tgt = [], n = 0, now = Date.now();
-    for (var i = 0; i < CH_COUNT; i++) {
-      var v = relays[i] ? 1 : 0;
-      /* 双保险: 即使某条路径漏了 seqStop, 这里也不拿"本地刚点过、服务器还没跟上"
-         的旧值当目标 —— 否则就是用户看到的 绿→灰→绿 / 灰→绿→灰 闪变。 */
-      if ((now - relayLocalTs[i]) < SETTLE_MS && v !== relayState[i]) v = relayState[i];
-      tgt[i] = v; if (v) n++;
-    }
-    if (seqAnim.lastN >= 0 && seqAnim.lastT > 0) {
-      var dn = Math.abs(n - seqAnim.lastN);
-      var dt = now - seqAnim.lastT;
-      /* 只用 dn==1 的样本更新间隔估计 —— 那是唯一可靠的"一路走多久"测量;
-         dn>=2 说明这次采样跨了多路(ESP 1 秒采样与通道间隔不同相), 用它估会把
-         动画速度拉快, 反而更像"成对跳"。
-         dt 上限收紧到 1500ms: 命令在途(busy)或 ESP 卡顿时会出现 2~4 秒的空档,
-         用那种样本会把 estT 学成 2 秒以上, 动画慢到"完全跟不上继电器"。 */
-      if (dn === 1 && dt >= 200 && dt <= 1500) {
-        seqAnim.estT = Math.round(seqAnim.estT * 0.5 + dt * 0.5);
-        if (seqAnim.estT < 150) seqAnim.estT = 150;
-        if (seqAnim.estT > 2000) seqAnim.estT = 2000;
-      }
-    }
-    seqAnim.lastN = n; seqAnim.lastT = now;
-    seqAnim.target = tgt;
-    if (n !== seqAnim.shown) { seqQuiet = 0; seqLastChangeMs = now; }
-    else { seqQuiet++; }
-    seqAnim.shown = n;
-    if (!seqAnim.timer) seqTick();          // 有差异就开跑, 已追上则什么也不做
-  }
-
-  function seqStart() {
-    seqAnim.on = true;
-    seqAnim.target = null;
-    seqAnim.lastN = -1; seqAnim.lastT = 0;
-    /* ★ 2026-12-11: 清掉所有通道的"本地乐观写入"标记。
-       上一轮全开/全关/单通道留下的标记会让 seqSetTarget 的 SETTLE 保护把目标
-       锁在旧值上(3 秒内), 动画就拿不到真实掩码 —— 表现为"时序在跑但按钮不动"。
-       新一轮时序开始时, 这些旧标记必须作废。 */
-    for (var i = 0; i < CH_COUNT; i++) relayLocalTs[i] = 0;
-    /* estT 保留上一次学到的值: 同一台设备的通道间隔是固定的, 第二次点启动
-       就能直接用正确节奏, 不必再从头适应。只有从没用过或学坏了才回退 900ms。 */
-    if (!seqAnim.estT || seqAnim.estT < 150 || seqAnim.estT > 2500) seqAnim.estT = 900;
-    seqQuiet = 0;
-    seqLastChangeMs = Date.now();
-    seqFastUntil = Date.now() + 180000;     // 加速窗口硬上限(靠静默时间提前退出)
-    /* ★ 立即重排调度: 下一拍原本可能是 1500ms 后才到, 而通道间隔只有几百毫秒,
-       醒来时继电器已经动作了 4~5 路 —— 这正是"按钮不随继电器、最后一起变色"的根因。 */
-    pollLoop();
-  }
-
-  function seqStop() {
-    seqAnim.on = false;
-    if (seqAnim.timer) { clearTimeout(seqAnim.timer); seqAnim.timer = null; }
-    seqAnim.target = null; seqAnim.lastN = -1; seqAnim.lastT = 0;
-  }
-
   function refresh() {
     /* 命令在途时跳过轮询, 避免和点击冲突导致误报。
-       ★ 但时序期间必须放行: 点启动后 busy 会持续到 /api/start 返回, 这段正是
-       继电器最密集动作的时刻; 若此时停摆, 解除后一次拿到"已经开了 4~5 路"的
-       终态, 动画只能一口气追上 —— 就是用户看到的"继电器动完了按钮才一起变色"。
+       ★ 但启停动作期间必须放行(seqFastUntil 窗口内): 点启动后 busy 会持续到
+       /api/start 返回, 这段正是继电器最密集动作的时刻, 停摆就会漏掉整个过程。
        放行是安全的: ESP 的 /api/status 只读内存缓存、立即返回, 不占串口桥。 */
-    if (busy && !seqAnim.on) return;
+    if (busy && Date.now() >= seqFastUntil) return;
     return api('/api/status').then(function (s) {
       /* 仅当 GD32 真正回包(ready)时，才用服务器状态覆盖本地；否则某次
          轮询错过(ESP 桥缓存仍返上次值)不会把通道/启动键刷成灰色或闪变。 */
       var now = Date.now();
       if (s.ready && Array.isArray(s.relays)) {
-        if (seqAnim.on) {
-          /* 时序进行中: 交给插值动画逐路推进。这里**不能**逐路硬赋值 ——
-             一次赋值就是"跳两路", 正是用户看到 2/3、4/5、6/7 成对变色的原因。 */
-          seqSetTarget(s.relays);
-          /* 动画已追上真实、且静默 15 秒 ⇒ 时序要么结束、要么进入长延时。
-             两种情况下都不再需要插值(后续每次只变 1 路, 硬赋值就够),
-             所以直接彻底退出 —— 也避免 seqAnim.on 长时间挂着影响单通道操作。 */
-          if (!seqAnim.timer) {
-            if ((Date.now() - seqLastChangeMs) > 15000) { seqStop(); seqFastUntil = 0; }
-          }
-        } else {
+        {
           var changed = false;
           for (var i = 0; i < CH_COUNT; i++) {
             var serverVal = s.relays[i] ? 1 : 0;
@@ -1441,11 +1340,10 @@
   function toggleRelay(ch) {
     if (busy) return;                 // 在途锁：快按被忽略，不叠加请求
     if (chDebounce[ch]) return;       // 同一通道 400ms 内只认一次
-    /* ★ 2026-12-11 修回归: 手动点单通道必须打断时序动画。
-       否则 refresh 走 seqSetTarget 分支(该分支不做 SETTLE 保护), 会拿 ESP 里
-       滞后一轮的旧掩码当目标, 把刚点亮的通道拉回去 —— 表现为"绿→灰→绿"
-       (关闭时"灰→绿→灰")。手动操作本身就是"时序让位"的信号。 */
-    seqStop(); seqFastUntil = 0;
+    /* 手动点单通道 = 结束快速轮询窗口, 回到常态节奏。
+       之后 refresh 走标准的 SETTLE 保护路径(乐观值 3 秒内不被旧缓存覆盖),
+       所以不会出现 绿→灰→绿。 */
+    seqFastUntil = 0;
     chDebounce[ch] = true;
     setTimeout(function () { chDebounce[ch] = false; }, 400);
     var on = relayState[ch - 1] === 1;
@@ -1485,7 +1383,7 @@
     busy = true;
     setTimeout(function () { busy = false; }, 4000);
     /* 全开/全关是瞬时动作: 打断可能还在跑的时序插值动画, 否则动画会把 8 路又"逐路演一遍" */
-    seqStop(); seqFastUntil = 0;
+    seqFastUntil = 0;
     var v = on ? 1 : 0;
     var dropHold = function () {
       for (var i = 0; i < CH_COUNT; i++) relayLocalTs[i] = 0;  // 失败：解除 hold，下轮 poll 校正
@@ -1512,17 +1410,22 @@
     setTimeout(function () { busy = false; }, 4000);
     // 乐观更新运行态并标记本地写入：避免 refresh 读旧 run 造成启动键闪变。
     runState = on; runLocalTs = Date.now(); renderStart();
-    seqStart();                     // 时序可视化: 加速轮询 + 逐路插值(见 seqSetTarget 注释)
+    /* 启停期间进入快速轮询(250ms)并立即重排调度 —— 下一拍原本可能 1.5 秒后才到,
+       而通道间隔只有几百毫秒, 醒来时继电器早就动作完了。
+       不做任何前端插值: GD32 会用 "WCHG" 主动上报每次掩码变化, ESP 立刻写缓存,
+       所以这里取到的就是真值。 */
+    seqFastUntil = Date.now() + 180000;
+    pollLoop();
     api(on ? '/api/start' : '/api/stop').then(function (s) {
       if (s && s.ok) { toast(on ? T('toastSeqStart') : T('toastSeqStop')); }
-      else { runState = !on; runLocalTs = 0; renderStart(); seqStop(); seqFastUntil = 0; toast(T('toastSeqOpFail'), true); }
-    }).catch(function () { runState = !on; runLocalTs = 0; renderStart(); seqStop(); seqFastUntil = 0; toast(T('toastComFail'), true); })
+      else { runState = !on; runLocalTs = 0; renderStart(); seqFastUntil = 0; toast(T('toastSeqOpFail'), true); }
+    }).catch(function () { runState = !on; runLocalTs = 0; renderStart(); seqFastUntil = 0; toast(T('toastComFail'), true); })
       .then(function () { busy = false; refresh(); });
   }
 
   function applyMode(idx) {
     if (busy) return;
-    seqStop(); seqFastUntil = 0;      // 切模式是瞬时动作, 同样让时序动画让位
+    seqFastUntil = 0;      // 切模式是瞬时动作, 同样让时序动画让位
     var prev = selectedMode;
     // 乐观更新：点击立即高亮选中，不等 fetch 往返。
     // SELMODE 只装载不运行，UI 选中态与后端 current_mode 一致；标记本地写入时间戳，
@@ -1681,9 +1584,9 @@
      时序启动/关闭期间(seqFastUntil 未到, 或 run 正在跑)用 400ms —— 必须比 ESP 的
      1000ms 采样更快, 否则每次都会漏掉中间几路, 视觉上就是"成对变色"。
      用 refresh() 的 promise 串起来, 慢响应时不会堆叠请求(ESP 单连接扛不住并发)。 */
-  /* ★ 2026-12-11: 改成函数声明(原来是立即执行的函数表达式), 这样 seqStart() 能在
+  /* ★ 2026-12-11: 改成函数声明(原来是立即执行的函数表达式), 这样 setStart() 能在
      "点下启动"的瞬间重排调度 —— 否则下一拍早在点按之前就定成 1500ms 了, 等到它
-     醒来时继电器已经动作了 4~5 路。每次进入都先清掉旧定时器, 保证全局只有一条链。 */
+     醒来时继电器已经动作了好几路。每次进入都先清掉旧定时器, 保证只有一条链。 */
   function pollLoop() {
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     var fast = (Date.now() < seqFastUntil) || runState;
