@@ -40,6 +40,7 @@
       connected: '已连接 · 客户端 %d',
       connFail: '连接失败',
       reconnecting: '重连中…',
+      switchedLocal: '目标设备不可达，已切回本机',
       meterReady: '计量就绪',
       meterNotReady: '计量未就绪',
       seqRunning: '时序运行中',
@@ -107,6 +108,7 @@
       connected: 'Connected · clients %d',
       connFail: 'Connection failed',
       reconnecting: 'Reconnecting…',
+      switchedLocal: 'Target unreachable, switched to this device',
       meterReady: 'Meter ready',
       meterNotReady: 'Meter not ready',
       seqRunning: 'Sequence running',
@@ -512,8 +514,12 @@
     h = h || '';
     if (h === '') return true;                                  // file:// 打开
     if (/^(localhost|127\.)/.test(h)) return true;
-    if (/^(192\.168\.|10\.)/.test(h)) return true;
-    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    /* ★ 2026-12-11: 改成"任何 IPv4 字面量都算本地直连"。
+       原来只认 192.168./10./172.16-31 三段(RFC1918), 用户换路由器/改网关后如果
+       落在别的网段(例如 192.169.x 或运营商级 NAT 100.64.x), 会被误判成"云端",
+       于是 H5 去连 MQTT 而设备根本没上云 —— 表现就是"连接失败且不恢复"。
+       用 IP 打开页面, 本质就是直连这台设备, 与网段无关。 */
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true;
     if (/\.local$/i.test(h)) return true;
     return false;
   }
@@ -550,7 +556,7 @@
     var m2 = /[?&]l(?:an)?=([0-9]{1,3}(?:\.[0-9]{1,3}){3})/.exec(location.search);
     if (m2) {
       var lan = m2[1];
-      if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(lan)) {
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(lan)) {
         c.lan = lan;
         try { localStorage.setItem('lan_ip_' + (c.dev || ''), lan); } catch (e) {}
         cloudSaveCfg(c);
@@ -703,7 +709,7 @@
            同一局域网, tryLanFirst() 会先探测它, 通了就走本地(10ms 级), 不通再云端。 */
         try {
           var st = JSON.parse(p.toString());
-          if (st && st.sta_ip && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(st.sta_ip)) {
+          if (st && st.sta_ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(st.sta_ip)) {
             localStorage.setItem('lan_ip_' + (cloud.devId || ''), st.sta_ip);
           }
         } catch (e) {}
@@ -1003,13 +1009,16 @@
    *     比露出一个点了没反应的入口体验好。
    * ============================================================ */
 
-  // 页面是否由设备热点入口(192.168.4.1)提供。
-  // 设备 softAP 固定 192.168.4.1(固件 AP 网段), 故直判该地址;
-  // 后面若改过 AP 网段, 这里要同步(见 ST328E_ap.ino 的 softAPConfig 网络段)。
-  var AP_ENTRY_IP = '192.168.4.1';
+  /* 页面是否由设备热点入口提供。
+     ★ 2026-12-11: 不再写死 192.168.4.1 —— 用户可能改 AP 网段(换网关/换路由器),
+       写死的话"切换设备"按钮会在热点模式下错误出现。优先用设备自报的 ap_ip
+       (/api/device 里的 "ap_ip"), 拿不到时才回退默认值。 */
+  var AP_ENTRY_IP = '192.168.4.1';      // 仅作 selfDev 未到时的兜底
 
   function isApEntry() {
-    return (location.hostname || '') === AP_ENTRY_IP;
+    var h = location.hostname || '';
+    if (selfDev && selfDev.ap_ip) return h === String(selfDev.ap_ip);
+    return h === AP_ENTRY_IP;
   }
 
   function canSwitchDevice() {
@@ -1349,6 +1358,18 @@
          ③ ≥10 秒 : 才显示"连接失败" */
       if (!pollFailAt) pollFailAt = Date.now();
       var failMs = Date.now() - pollFailAt;
+      /* ★ 自动回退: 当前页面本身就是一台设备(内网 IP), 但请求发的是"别的 IP"
+         (通常是设备换地址后残留的旧值), 连续失败 5 秒就切回同源 —— 否则用户会
+         一直看到"连接失败"却不知道是被旧地址坑了。切换时明确提示, 避免误以为
+         控制的是另一台。 */
+      if (apiBase && failMs > 5000 && /^\d{1,3}(\.\d{1,3}){3}$/.test(location.hostname || '')) {
+        apiBase = ''; devSelKey = '';
+        try { localStorage.removeItem(SELF_KEY); } catch (e) {}
+        pollFailAt = 0;
+        if (typeof toast === 'function') toast(T('switchedLocal'), false);
+        loadSelf();
+        return;
+      }
       if (failMs < 3000) return;
       if (failMs < 10000) { setLink(false, T('reconnecting')); return; }
       /* 远程目标不可达时, 明确提示是哪台设备掉线, 而不是笼统"连接失败" ——
@@ -1596,6 +1617,11 @@
 
   // 恢复上次选中的控制目标: '' = 本机(默认), 否则走该设备 IP
   try { devSelKey = localStorage.getItem(SELF_KEY) || ''; } catch (e) { devSelKey = ''; }
+  /* ★ 2026-12-11: 存的 IP 就是当前页面自己 ⇒ 用同源, 不必绕一次 CORS。
+     更要紧的是另一半情况: 设备换了 IP(DHCP 续租/换路由器), localStorage 里还是旧地址
+     (实测 192.168.0.103 → 现在 192.168.2.102), 于是**所有请求都打到一个不存在的 IP**,
+     表现就是"连接失败且永不恢复"。从设备页面打开时, 默认就该控制这台, 所以直接丢掉旧值。 */
+  if (devSelKey && devSelKey === location.hostname) devSelKey = '';
   apiBase = devSelKey ? ('http://' + devSelKey) : '';
   loadSelf();                       // 拉本机身份(设备卡 + 设备簿置顶项 + 标题)
   /* ★ 2026-12-10: 首次刷新推迟 600ms。
@@ -1643,7 +1669,7 @@
      设备页面(webpage.h)里也有一份同样的选择层, 所以从任何入口进来都能重选。 */
   (function () {
     var q = location.search;
-    var isLanHost = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname || '');
+    var isLanHost = /^\d{1,3}(\.\d{1,3}){3}$/.test(location.hostname || '');
     /* ★ picked=1 = 刚从选择层跳过来的, 不要再弹一次。
        为什么不能只靠 sessionStorage: 它是**按源(origin)隔离**的, github.io 与
        192.168.x.x 是两个源, 存储不共享 —— 跳过去标记就丢了, 于是又弹一次
