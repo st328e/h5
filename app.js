@@ -238,8 +238,9 @@
        · H5 用 250ms 高频取 /api/status —— 拿到什么就画什么, 不做任何插值。
      延迟 = GD32 上报(即时) + ESP 缓存(即时) + H5 轮询(≤250ms)。 */
   var POLL_SLOW = 1500;      // 常态轮询周期
-  var POLL_FAST = 250;       // 启停动作期间轮询周期(必须 <= ESP 的采样能力)
+  var POLL_FAST = 300;       // 启停动作期间轮询周期(250 太密, 会和 ESP 单连接抢)
   var pollTimer = null;
+  var pollFail = 0;          // 连续轮询失败次数(3 次才判定"连接失败", 防误报)
   var seqFastUntil = 0;      // 快速轮询窗口截止时刻; 0 = 不在加速
 
   var alarmActive = false;                       // 当前是否处于电压报警（边沿检测用）
@@ -822,8 +823,10 @@
     cloudConnect();
   });
 
-  function api(path, method) {
+  function api(path, method, opt) {
     if (cloud.on) return cloudApi(path);
+    opt = opt || {};
+    var toMs = opt.timeout || 2500;
     function once() {
       /* ★ 2026-12-11: 必须带超时。fetch 的默认超时长达数分钟, ESP 忙/半连接时
          请求会一直 pending; 而状态轮询是 promise 串行的, **一个挂起就把整条链
@@ -832,7 +835,7 @@
       var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
       var to = null, done = false;
       var finish = function () { if (!done) { done = true; if (to) clearTimeout(to); } };
-      if (ctrl) to = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 2500);
+      if (ctrl) to = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, toMs);
       return fetch(apiUrl(path), {
         method: method || 'GET',
         mode: apiBase ? 'cors' : 'same-origin',
@@ -843,6 +846,9 @@
                              function (e) { finish(); throw e; });
       }, function (e) { finish(); throw e; });
     }
+    /* opt.noRetry: 状态轮询不重试 —— 失败就等下一拍(250ms 后), 重试只会在
+       ESP 单连接上堆出并发请求, 反而把后面的正常请求挤掉。命令请求才重试。 */
+    if (opt.noRetry) return once();
     return once().catch(function () {
       return new Promise(function (res, rej) {
         setTimeout(function () { once().then(res, rej); }, 150);
@@ -1282,7 +1288,9 @@
        /api/start 返回, 这段正是继电器最密集动作的时刻, 停摆就会漏掉整个过程。
        放行是安全的: ESP 的 /api/status 只读内存缓存、立即返回, 不占串口桥。 */
     if (busy && Date.now() >= seqFastUntil) return;
-    return api('/api/status').then(function (s) {
+    /* 轮询不重试(失败等下一拍), 超时压到 1.2 秒 —— ESP 正常响应 <100ms,
+       1.2 秒还没回来就是真异常, 尽快放弃让下一拍重来, 别让请求在单连接上排队。 */
+    return api('/api/status', 'GET', { noRetry: true, timeout: 1200 }).then(function (s) {
       /* 仅当 GD32 真正回包(ready)时，才用服务器状态覆盖本地；否则某次
          轮询错过(ESP 桥缓存仍返上次值)不会把通道/启动键刷成灰色或闪变。 */
       var now = Date.now();
@@ -1327,8 +1335,15 @@
       else if (!al && alarmActive) stopAlarmSound();
       alarmActive = al;
       var clients = s.clients || 0;
+      pollFail = 0;                     // 成功一次就清零容错计数
       setLink(true, T('connected', clients));
     }).catch(function (e) {
+      /* ★ 2026-12-11: 连续失败才报"连接失败"。
+         单次失败在 ESP 单连接上是正常的(时序期间串口桥忙、HTTP 排队一拍),
+         立刻显示断开会让用户以为掉线(实测: 启停和点通道时"经常连接失败")。
+         3 次 × 250ms ≈ 750ms 的容忍窗口, 真断了才会报。 */
+      pollFail++;
+      if (pollFail < 3) return;
       /* 远程目标不可达时, 明确提示是哪台设备掉线, 而不是笼统"连接失败" ——
          否则用户会以为是自己这台设备坏了。设备列表仍可点"本机"切回。 */
       if (devSelKey) setLink(false, T('connFail') + ' · ' + targetLabel());
@@ -1599,9 +1614,10 @@
         if (guard) clearTimeout(guard);
         pollLoop();
       };
-      /* ★ 兜底: 不管 refresh 的 promise 有没有结果, 3 秒后必须继续下一轮。
-         否则一次挂起的请求就能让轮询永久停摆(按钮再不更新)。 */
-      guard = setTimeout(next, 3000);
+      /* ★ 兜底: 不管 refresh 的 promise 有没有结果, 2 秒后必须继续下一轮。
+         轮询请求自身 1.2 秒超时, 所以正常情况下不会走到这里; 万一 abort 失效
+         (老浏览器没有 AbortController), 这一拍也不会让轮询永久停摆。 */
+      guard = setTimeout(next, 2000);
       var p = refresh();
       if (p && p.then) p.then(next, next);
       else next();
