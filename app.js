@@ -1706,13 +1706,17 @@
             lanNo: '未检测到局域网地址',
             wan: '远端连接', wanSub: '任意网络，需输入密码',
             wanNo: '请先填写设备 ID 与密码',
-            lang: 'English', tip: '扫描设备屏幕上的二维码打开本页' },
+            lang: 'English', tip: '扫描设备屏幕上的二维码打开本页',
+            wxTip: '微信内无法「添加到桌面」。点右下角 ⋮ → 在浏览器打开；' +
+                   '或直接用手机相机扫码，会自动用系统浏览器打开。' },
       en: { title: 'Select Connection', ap: 'Device Hotspot', apSub: 'Join 8CH-PMU AP first',
             lan: 'Local LAN', lanSub: 'Same WiFi as device', lanSub2: ' (%s)',
             lanNo: 'No LAN address detected',
             wan: 'Remote (Cloud)', wanSub: 'Any network, password required',
             wanNo: 'Enter device ID and password first',
-            lang: '中文', tip: 'Scan the QR code on the device screen' }
+            lang: '中文', tip: 'Scan the QR code on the device screen',
+            wxTip: 'WeChat cannot "Add to Home Screen". Tap ⋮ → Open in browser, ' +
+                   'or scan with the phone camera app instead.' }
     };
 
     var mask = document.createElement('div');
@@ -1777,6 +1781,16 @@
            t.wanNo + '</div></button>');
 
       html += '</div>';
+
+      /* ★ 2026-12-11: 微信内置浏览器**不支持"添加到桌面"**(PWA 安装), 也藏不掉地址栏。
+         用户在微信里扫码后找不到入口(实测: 安卓微信底部是 ⋮ 而不是"四个点")。
+         检测到微信就明确指路, 否则客户会以为是页面坏了。 */
+      if (/MicroMessenger/i.test(navigator.userAgent)) {
+        html += '<div style="flex:0 0 auto;margin-top:14px;padding:10px 12px;' +
+          'border-radius:10px;background:rgba(255,180,0,.10);' +
+          'border:1px solid rgba(255,180,0,.35);color:var(--sub);' +
+          'font-size:12px;line-height:1.7;text-align:left">' + t.wxTip + '</div>';
+      }
 
       html += '<div style="flex:0 0 auto;text-align:center;padding-top:16px">' +
         '<button data-k="lang" style="padding:8px 18px;border:1px solid var(--card2);' +
