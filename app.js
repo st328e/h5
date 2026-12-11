@@ -242,7 +242,7 @@
   var POLL_SLOW = 1500;      // 常态轮询周期
   var POLL_FAST = 300;       // 启停动作期间轮询周期(250 太密, 会和 ESP 单连接抢)
   var pollTimer = null;
-  var pollFail = 0;          // 连续轮询失败次数(3 次才判定"连接失败", 防误报)
+  var pollFailAt = 0;        // 首次轮询失败的时刻(0=当前正常), 按持续时间分档提示
   var seqFastUntil = 0;      // 快速轮询窗口截止时刻; 0 = 不在加速
 
   var alarmActive = false;                       // 当前是否处于电压报警（边沿检测用）
@@ -1290,9 +1290,11 @@
        /api/start 返回, 这段正是继电器最密集动作的时刻, 停摆就会漏掉整个过程。
        放行是安全的: ESP 的 /api/status 只读内存缓存、立即返回, 不占串口桥。 */
     if (busy && Date.now() >= seqFastUntil) return;
-    /* 轮询不重试(失败等下一拍), 超时压到 1.2 秒 —— ESP 正常响应 <100ms,
-       1.2 秒还没回来就是真异常, 尽快放弃让下一拍重来, 别让请求在单连接上排队。 */
-    return api('/api/status', 'GET', { noRetry: true, timeout: 1200 }).then(function (s) {
+    /* 轮询不重试(失败等下一拍), 超时 2.2 秒 ——
+       ⚠ 不能压太短: 时序期间 ESP 要同时应付串口桥和 HTTP, 响应可能 1.5~2 秒,
+       之前压到 1.2 秒导致**每次都超时**, 表现为"连接失败且不恢复"(用户实测)。
+       2.2 秒能覆盖最坏情况; 真挂了由轮询兜底(3 秒)接手, 不会卡死。 */
+    return api('/api/status', 'GET', { noRetry: true, timeout: 2200 }).then(function (s) {
       /* 仅当 GD32 真正回包(ready)时，才用服务器状态覆盖本地；否则某次
          轮询错过(ESP 桥缓存仍返上次值)不会把通道/启动键刷成灰色或闪变。 */
       var now = Date.now();
@@ -1337,18 +1339,18 @@
       else if (!al && alarmActive) stopAlarmSound();
       alarmActive = al;
       var clients = s.clients || 0;
-      pollFail = 0;                     // 成功一次就清零容错计数
+      pollFailAt = 0;                   // 成功一次就清零, 恢复正常显示
       setLink(true, T('connected', clients));
     }).catch(function (e) {
-      /* ★ 2026-12-11: 分三档, 而不是"失败就报断开"。
-         ESP 单连接 + 单核, 时序期间串口桥忙时 HTTP 会慢几秒 —— 用户实测
-         "连接失败后等几秒又恢复", 说明是短暂拥塞而非真断线。
-         ① 1~2 次(≈0.6s): 不动, 保持上次状态(偶发丢一拍完全无感)
-         ② 3~9 次(≈3s)  : 显示"重连中…"(灰色, 不吓人)
-         ③ ≥10 次       : 才显示"连接失败" */
-      pollFail++;
-      if (pollFail < 3) return;
-      if (pollFail < 10) { setLink(false, T('reconnecting')); return; }
+      /* ★ 2026-12-11: 按**持续时间**分档, 而不是按失败次数。
+         周期会随响应快慢变化(串行链), 用次数判定在慢响应时毫无意义。
+         ① <3 秒  : 不动, 保持上次状态(偶发慢一拍完全无感)
+         ② 3~10 秒: 显示"重连中…"(灰色, 不吓人)
+         ③ ≥10 秒 : 才显示"连接失败" */
+      if (!pollFailAt) pollFailAt = Date.now();
+      var failMs = Date.now() - pollFailAt;
+      if (failMs < 3000) return;
+      if (failMs < 10000) { setLink(false, T('reconnecting')); return; }
       /* 远程目标不可达时, 明确提示是哪台设备掉线, 而不是笼统"连接失败" ——
          否则用户会以为是自己这台设备坏了。设备列表仍可点"本机"切回。 */
       if (devSelKey) setLink(false, T('connFail') + ' · ' + targetLabel());
@@ -1619,10 +1621,10 @@
         if (guard) clearTimeout(guard);
         pollLoop();
       };
-      /* ★ 兜底: 不管 refresh 的 promise 有没有结果, 2 秒后必须继续下一轮。
-         轮询请求自身 1.2 秒超时, 所以正常情况下不会走到这里; 万一 abort 失效
-         (老浏览器没有 AbortController), 这一拍也不会让轮询永久停摆。 */
-      guard = setTimeout(next, 2000);
+      /* ★ 兜底: 不管 refresh 的 promise 有没有结果, 3 秒后必须继续下一轮。
+         ⚠ 必须**大于**轮询自身的超时(2.2s), 否则兜底先触发, 会叠出并发请求
+         (ESP 单连接扛不住并发, 反而更慢)。只有 abort 失效(老浏览器)时它才起作用。 */
+      guard = setTimeout(next, 3000);
       var p = refresh();
       if (p && p.then) p.then(next, next);
       else next();
