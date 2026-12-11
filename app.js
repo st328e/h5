@@ -1707,16 +1707,20 @@
             wan: '远端连接', wanSub: '任意网络，需输入密码',
             wanNo: '请先填写设备 ID 与密码',
             lang: 'English', tip: '扫描设备屏幕上的二维码打开本页',
-            wxTip: '微信内无法「添加到桌面」。点右下角 ⋮ → 在浏览器打开；' +
-                   '或直接用手机相机扫码，会自动用系统浏览器打开。' },
+            /* 方位不写"右上角/右下角": 安卓微信在右下角(用户截图实测), iOS 在右上角,
+               写死任一个都会误导一半用户。只写"菜单 ⋮", 两种布局都成立。
+               不写死热点 IP: 热点(192.168.4.1)与局域网(192.168.x.x)两种场景通用。 */
+            wxTip: '微信内无法「添加到桌面」。点菜单 ⋮ → 在浏览器打开，' +
+                   '会自动用系统浏览器打开；或直接在系统浏览器输入 IP 地址打开。' },
       en: { title: 'Select Connection', ap: 'Device Hotspot', apSub: 'Join 8CH-PMU AP first',
             lan: 'Local LAN', lanSub: 'Same WiFi as device', lanSub2: ' (%s)',
             lanNo: 'No LAN address detected',
             wan: 'Remote (Cloud)', wanSub: 'Any network, password required',
             wanNo: 'Enter device ID and password first',
             lang: '中文', tip: 'Scan the QR code on the device screen',
-            wxTip: 'WeChat cannot "Add to Home Screen". Tap ⋮ → Open in browser, ' +
-                   'or scan with the phone camera app instead.' }
+            wxTip: 'WeChat cannot "Add to Home Screen". Tap the menu ⋮ → ' +
+                   'Open in browser (it opens in your system browser); or type ' +
+                   'the IP address in your system browser.' }
     };
 
     var mask = document.createElement('div');
