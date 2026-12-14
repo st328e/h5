@@ -1692,7 +1692,11 @@
                写死任一个都会误导一半用户。只写"菜单 ⋮", 两种布局都成立。
                不写死热点 IP: 热点(192.168.4.1)与局域网(192.168.x.x)两种场景通用。 */
             wxTip: '微信内无法「添加到桌面」。点菜单 ⋮ → 在浏览器打开；' +
-                   '或直接在系统浏览器输入 IP 地址打开。' },
+                   '或直接在系统浏览器输入 IP 地址打开。',
+            noLanTitle: '当前网络无法访问设备',
+            noLanHint: '手机不在设备的局域网内，或路由器未连接外网',
+            noLanHow: '请在浏览器地址栏手动输入：',
+            retry: '重新检测' },
       en: { title: 'Select Connection', ap: 'Device Hotspot', apSub: 'Join 8CH-PMU AP first',
             lan: 'Local LAN', lanSub: 'Same WiFi as device', lanSub2: ' (%s)',
             lanNo: 'No LAN address detected',
@@ -1700,7 +1704,11 @@
             wanNo: 'Enter device ID and password first',
             lang: '中文', tip: 'Scan the QR code on the device screen',
             wxTip: 'WeChat cannot "Add to Home Screen". Tap the menu ⋮ → ' +
-                   'Open in browser; or type the IP address in your system browser.' }
+                   'Open in browser; or type the IP address in your system browser.',
+            noLanTitle: 'Device unreachable on this network',
+            noLanHint: 'Phone is not on the device LAN, or the router is offline',
+            noLanHow: 'Type this in your browser address bar:',
+            retry: 'Retry' }
     };
 
     var mask = document.createElement('div');
@@ -1708,6 +1716,55 @@
     mask.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;' +
       'background:var(--bg);display:flex;flex-direction:column;' +
       'padding:28px 20px 22px;box-sizing:border-box;overflow:auto;';
+
+    /* 局域网连接: 先探测设备可达性, 通了才跳; 不通就明确告诉用户在浏览器里输什么。
+       为什么必须探测: 路由器断外网时, 本页(域名)是靠**移动数据**打开的, 而设备 IP
+       只在局域网内可达 —— 直接跳转必然白屏, 用户完全不知道发生了什么。
+       本页是 http, 探测 http://设备IP 不受混合内容限制(https 页面才会被拦, 那种
+       情况无法探测, 只能直接跳)。ESP 侧带 Access-Control-Allow-Origin: *, 跨域可读。 */
+    function tryLocalH5(ip) {
+      var url = 'http://' + ip + '/';
+      var settled = false, timer = null;
+
+      function jump() {
+        if (settled) return;
+        settled = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        location.href = url + '?picked=1&lang=' + lang;
+      }
+
+      function showFail() {
+        if (settled) return;
+        settled = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        var t = L[lang] || L.zh;
+        mask.innerHTML =
+          '<div style="flex:1 1 auto;display:flex;flex-direction:column;' +
+          'align-items:center;justify-content:center;text-align:center;padding:20px 8px">' +
+            '<div style="font-size:17px;font-weight:700;color:#ffb400;margin-bottom:14px">' +
+              t.noLanTitle + '</div>' +
+            '<div style="font-size:12px;color:var(--sub);line-height:1.8">' +
+              t.noLanHint + '</div>' +
+            '<div style="font-size:24px;font-weight:700;color:var(--accent);' +
+              'letter-spacing:1.5px;margin:18px 0">' + ip + '</div>' +
+            '<div style="font-size:12px;color:var(--sub);margin-bottom:10px">' +
+              t.noLanHow + '</div>' +
+            '<div style="font-size:15px;font-family:ui-monospace,Menlo,Consolas,monospace;' +
+              'background:var(--card);border:1px solid var(--card2);border-radius:8px;' +
+              'padding:12px 16px;color:var(--txt)">' + url + '</div>' +
+            '<button data-k="retry" class="pickOn" style="margin-top:26px;padding:10px 28px;' +
+              'border:1px solid var(--card2);border-radius:20px;background:var(--card);' +
+              'color:var(--accent);font-size:14px;font-weight:600;cursor:pointer">' +
+              t.retry + '</button>' +
+          '</div>';
+      }
+
+      if (location.protocol === 'https:') { jump(); return; }   // 混合内容策略: 无法探测
+      timer = setTimeout(showFail, 2500);
+      fetch(url + 'api/status', { mode: 'cors', cache: 'no-store' })
+        .then(function (r) { if (r && r.ok) jump(); else showFail(); })
+        .catch(showFail);
+    }
 
     function render() {
       var t = L[lang] || L.zh;
@@ -1788,6 +1845,9 @@
       var b = e.target.closest ? e.target.closest('button') : null;
       if (!b) return;
       var k = b.getAttribute('data-k');
+      /* 无 data-k 的按钮(例如失败提示里的重试)不能被当成"远端连接"处理 */
+      if (!k) return;
+      if (k === 'retry') { render(); tryLocalH5(lan); return; }
       if (k === 'lang') {
         lang = (lang === 'zh') ? 'en' : 'zh';
         try { localStorage.setItem('pmu_lang', lang); } catch (err) {}
@@ -1799,12 +1859,22 @@
         return;
       }
       sessionStorage.setItem('pick_done', '1');
-      if (k === 'ap' || k === 'lan') {
-        /* 必须整页跳转: 本页 HTTPS, 设备 HTTP, fetch 会被混合内容策略拦掉。
-           ★ 带 picked=1(跨源 sessionStorage 不共享) 和 lang=<当前语言>(同上,
-             不然后面打开的页面会退回默认语言)。 */
-        var dst = (k === 'ap') ? 'http://192.168.4.1/' : ('http://' + lan + '/');
-        location.href = dst + '?picked=1&lang=' + lang;
+      if (k === 'ap') {
+        /* 必须整页跳转: 本页 HTTP, 设备 HTTP —— 跳转不受任何策略限制。
+           ★ 带 picked=1(跨源 sessionStorage 不共享) 和 lang=<当前语言>(同上)。
+           目标在热点网段(192.168.4.x), 系统会按目标 IP 把请求路由到热点, 与当前
+           是移动数据还是 WiFi 无关 —— 这正是"微信先用移动数据打开选择页、再跳回
+           热点"能成立的原因。 */
+        location.href = 'http://192.168.4.1/?picked=1&lang=' + lang;
+        return;
+      }
+      if (k === 'lan') {
+        /* ★ 2026-12-14: 局域网连接**先探测再跳转**。
+           为什么: 路由器断外网时, 页面(域名)是靠移动数据打开的, 而设备 IP 只在
+           局域网内可达 —— 直接跳转必然白屏, 用户不知道发生了什么(用户实测:
+           "无网络时点本地连接打不开, 只能自己在浏览器输 IP, 很晕")。
+           现在探测 2.5 秒, 不通就明确给出该输什么地址(含当前 IP 大字显示)。 */
+        tryLocalH5(lan);
         return;
       }
       // 远端(2026-12-09): 设备页面 → 跳到外网域名页面; 已经在域名页面 → 直接连云端
