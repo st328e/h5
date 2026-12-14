@@ -1675,12 +1675,20 @@
        192.168.x.x 是两个源, 存储不共享 —— 跳过去标记就丢了, 于是又弹一次
        (2026-12-09 用户实测: 点热点/本地连接后出现第二遍选项)。 */
     if (/[?&]picked=1/.test(q)) return;
-    /* ★ 2026-12-14: **只有带 ?dev= 的域名页面才弹选择层**。
-       取消二维码后, 用户是看着 LCD 上的地址手输进设备页面的(host 是 IP),
-       那时他就是要控制这台机器, 再弹一层"选接入方式"纯属多此一举。
-       域名页面(?dev=)仍可弹, 因为那是"从外网打开、还没决定走哪条路"的场景。 */
-    if (!/[?&]dev=/.test(q)) return;
-    if (sessionStorage.getItem('pick_done')) return;
+    /* ★ 2026-12-14: 分两种入口弹选择层, 内容不同。
+       ① 域名页面(?dev=): 三条路全给(热点/本地/远端), 那是"从外网进来还没定"的场景;
+       ② 局域网 IP(手输 STA 地址): **只给"本地连接 + 远端连接"** —— 用户已经站在
+          本机页面上, 不需要再"连热点"; 但仍要能切到远端(远程控制)。
+       ③ 热点 IP(192.168.4.1): 直接进控制页, 不弹 —— 连热点就是要控这台机器。 */
+    var isApHost = (location.hostname === '192.168.4.1');
+    var lanEntryOnly = false;              /* true = 从局域网 IP 进入, 只显示 本地/远端 */
+    if (!/[?&]dev=/.test(q)) {
+      if (isApHost) return;                /* 热点入口: 直接进 */
+      if (!isLanHost) return;              /* 既非域名页也非 IP: 不管 */
+      lanEntryOnly = true;
+    }
+    /* ★ 2026-12-14: 去掉"本会话只弹一次"的记忆 —— 用户要求**每次都弹**。
+       (picked=1 的判断仍保留: 从选择层跳转到目标页后不能再弹, 否则死循环。) */
     var mm = /[?&]l(?:an)?=([0-9]{1,3}(?:\.[0-9]{1,3}){3})/.exec(q);
     var lan = mm ? mm[1] : (isLanHost ? location.hostname : '');
     var cfg = cloudLoadCfg();
@@ -1871,9 +1879,13 @@
         document.head.appendChild(st);
       }
 
-      html += '<button data-k="ap" class="pickOn" style="' + btn + '">' + t.ap +
-              '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
-              t.apSub + '</div></button>';
+      /* 从局域网 IP 进来时不给"热点连接" —— 用户已经在设备页面上了, 再让他去连热点
+         是自相矛盾的; 这里只需要"留在本地"或"切到远端"两条路。 */
+      if (!lanEntryOnly) {
+        html += '<button data-k="ap" class="pickOn" style="' + btn + '">' + t.ap +
+                '<div style="font-size:12px;color:var(--sub);font-weight:400;margin-top:6px">' +
+                t.apSub + '</div></button>';
+      }
 
       html += canLan
         ? ('<button data-k="lan" class="pickOn" style="' + btn + '">' + t.lan +
@@ -1941,6 +1953,12 @@
         return;
       }
       if (k === 'lan') {
+        /* 从局域网 IP 进来的: 当前页就是本地, 关掉选择层即可, 不用再跳一次
+           (跳 http://同一IP/ 只是白白刷新一遍, 还会丢当前界面状态)。 */
+        if (lanEntryOnly) {
+          if (mask.parentNode) mask.parentNode.removeChild(mask);
+          return;
+        }
         /* ★ 2026-12-14: 局域网连接**先探测再跳转**。
            为什么: 路由器断外网时, 页面(域名)是靠移动数据打开的, 而设备 IP 只在
            局域网内可达 —— 直接跳转必然白屏, 用户不知道发生了什么(用户实测:
