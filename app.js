@@ -761,9 +761,14 @@
      连上(收到 state)后自动撤掉 —— 见 cloud.cli.on('message') 里的 hideConnMask()。 */
   function showConnMask(kind) {
     var isEn = (lang === 'en');
-    var title = (kind === 'fail')
-      ? (isEn ? 'Connection Failed' : '连接失败')
-      : (isEn ? 'Connecting to cloud…' : '正在连接云端…');
+    /* ★ 2026-12-14: 新增 'nonet' —— 本地能通但没有外网(路由器不接外网)。
+       与 'fail'(设备没上云/远程控制关闭)区分开, 否则用户会去查设备设置,
+       其实是这个网络根本上不了互联网。 */
+    var title = (kind === 'nonet')
+      ? (isEn ? 'No Internet' : '当前无外网')
+      : (kind === 'fail')
+        ? (isEn ? 'Connection Failed' : '连接失败')
+        : (isEn ? 'Connecting to cloud…' : '正在连接云端…');
     var m = document.getElementById('connMask');
     if (!m) {
       m = document.createElement('div');
@@ -774,7 +779,14 @@
       document.body.appendChild(m);
     }
     var html = '<div style="font-size:17px;font-weight:600;margin-bottom:10px">' + title + '</div>';
-    if (kind === 'fail') {
+    if (kind === 'nonet') {
+      html += '<div style="font-size:13px;color:var(--sub);line-height:1.8">' +
+              (isEn ? 'This Wi-Fi has no internet access.<br>Use 「Local」 to control the device.'
+                    : '这个 Wi-Fi 没有连接互联网<br>请改用「本地连接」直接控制设备') + '</div>' +
+              '<button id="connRetry" style="margin-top:22px;padding:10px 26px;border:0;' +
+              'border-radius:8px;background:var(--accent);color:#06121a;font-size:14px;' +
+              'font-weight:600;cursor:pointer">' + (isEn ? 'Retry' : '重试') + '</button>';
+    } else if (kind === 'fail') {
       html += '<div style="font-size:13px;color:var(--sub);line-height:1.8">' +
               (isEn ? 'Device is not online,<br>or Remote Control is turned off'
                     : '设备未上云<br>或「远程控制」已关闭') + '</div>' +
@@ -1828,6 +1840,17 @@
       timer = setTimeout(probe, 300);
     }
 
+    /* 探测外网可达性(4 秒)。用自己站点的 favicon, no-cors 模式只关心"能不能连上",
+       不读响应体 —— 离线/无外网时 fetch 会 reject, 在线时返回 opaque 即算通。 */
+    function probeWan(cb) {
+      var done = false;
+      var t = setTimeout(function () { if (!done) { done = true; cb(false); } }, 4000);
+      fetch('https://st328e.github.io/favicon.ico?_=' + Date.now(),
+            { mode: 'no-cors', cache: 'no-store' })
+        .then(function () { if (!done) { done = true; clearTimeout(t); cb(true); } })
+        .catch(function () { if (!done) { done = true; clearTimeout(t); cb(false); } });
+    }
+
     /* 局域网连接: 先探测设备可达性, 通了才跳; 不通就明确告诉用户在浏览器里输什么。
        为什么必须探测: 路由器断外网时, 本页(域名)是靠**移动数据**打开的, 而设备 IP
        只在局域网内可达 —— 直接跳转必然白屏, 用户完全不知道发生了什么。
@@ -2000,23 +2023,33 @@
         tryLocalH5(lan);
         return;
       }
-      // 远端(2026-12-09): 设备页面 → 跳到外网域名页面; 已经在域名页面 → 直接连云端
-      if (mask.parentNode) mask.parentNode.removeChild(mask);
+      // 远端: 设备页面 → 跳到外网域名页面; 已经在域名页面 → 先探外网再连云端
       if (!/github\.io$/.test(location.hostname)) {
-        // 本地页面(设备托管): 带设备 ID 跳到公网 H5, 密码到那边填。
-        // 设备 ID 优先用 URL 带来的, 否则用 loadSelf() 从 /api/device 拿到的本机身份
-        // (从设备页面直接打开时 localStorage 里可能还没有 dev)。
-        // picked=1 防止跨源后 sessionStorage 丢标记、再弹一次选择层。
+        /* ★ 2026-12-14: **不要先移除遮罩**。
+           原来先 removeChild 再跳转, 用户会看到"当前页闪一下"(以为是跳到本地 H5,
+           然后才跳外网 —— 实测反馈"点远端还是会跳到本地H5再跳到外网H5")。
+           遮罩一直盖着, 直接跳走, 视觉上就是"点完 → 新页面", 没有中间态。
+           设备 ID 优先用 URL 带来的, 否则用 /api/device 拿到的本机身份。 */
         var _d = cfg.dev || (selfDev && selfDev.id) || '';
         location.href = 'https://st328e.github.io/h5/?dev=' +
                         encodeURIComponent(_d) + '&picked=1';
         return;
       }
+      if (mask.parentNode) mask.parentNode.removeChild(mask);
       if (cfg.dev && cfg.user && cfg.pass) {
-        /* 先盖"正在连接", 12 秒还没连上就报失败 —— 设备关掉远程控制 / 没上云 /
-           手机没网, 都会走到这里, 而不是让人对着一个空的控制界面乱点。 */
+        /* ★ 2026-12-14: 连接前**先探外网**(4 秒), 不通立刻报"无网络"。
+           原来直接 cloudConnect(), 路由器不接外网时要等 MQTT 12 秒超时才报错,
+           用户对着"连接中"干等(实测: 不接外网的路由器上点远端一直转)。
+           探测用自己站点的 favicon(no-cors 不读内容, 只要网络能到就算通),
+           这样不依赖第三方域名, 也不会被 CORS 拦。 */
         showConnMask('connecting');
-        cloudConnect();
+        probeWan(function (ok) {
+          if (!ok) { showConnMask('nonet'); return; }
+          cloudConnect();
+          setTimeout(function () {
+            if (!cloud.status) showConnMask('fail');
+          }, 10000);
+        });
         /* ★ 判据必须是"收到设备 state", 不是 cli.connected ——
            MQTT 连上 EMQX 只说明**服务器**通了, 设备关掉远程控制时照样能连上 broker,
            于是永远等不到 state, 界面却以为连好了(2026-12-09 用户实测: 12 秒没报错)。
