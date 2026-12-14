@@ -1589,7 +1589,17 @@
      ★ 2026-12-09: 服务器/账号/密码已改为常量(界面上没有输入框了), 这里只需回填设备 ID。 */
   if (cloudWanted()) {
     var cc = cloudLoadCfg();
-    if (cc.dev) $('cDev').value = cc.dev;
+    /* ★ 2026-12-14: **URL 的 ?dev= 优先**。
+       选择层"远端连接"跳过来的是 https://.../h5/?dev=PMU-XXXX&picked=1,
+       原来只从 localStorage 取设备 ID —— 如果那台手机以前连过别的机器, 这里
+       填的是**旧设备 ID**, 于是订阅了 st328e/<旧ID>/state, 永远收不到本机的
+       state, 12 秒后报"连接失败"(用户实测)。 */
+    var _md = /[?&]dev=([^&]+)/.exec(location.search);
+    if (_md) {
+      try { $('cDev').value = decodeURIComponent(_md[1]).trim().toUpperCase(); } catch (e) {}
+    } else if (cc.dev) {
+      $('cDev').value = cc.dev;
+    }
 
     // 设备 ID 自动转大写, 避免手输小写连不上
     $('cDev').addEventListener('input', function () {
@@ -1599,8 +1609,15 @@
 
     var ccBox = $('cloudCfg');
     if (ccBox) ccBox.style.display = 'block';
-    // 有设备 ID 就自动连; 扫码进来(?dev=)不自动连 —— 由首页"三选一"决定走哪条路
-    if (!/[?&]dev=/.test(location.search)) {
+    /* 自动连接的条件(2026-12-14 调整):
+       ① picked=1 且带 dev —— 用户刚在选择层点了"远端连接", 意图明确, 立刻连;
+       ② 不带 dev  —— 直接打开域名页面, 有设备 ID 就先试局域网、再走云端;
+       ③ 带 dev 但没有 picked(直接分享链接) —— 不自动连, 让用户自己决定。 */
+    if (/[?&]picked=1/.test(location.search) && $('cDev').value) {
+      showConnMask('connecting');
+      cloudConnect();
+      setTimeout(function () { if (!cloud.status) showConnMask('fail'); }, 12000);
+    } else if (!/[?&]dev=/.test(location.search)) {
       if ($('cDev').value) {
         tryLanFirst(function (lanOk) {
           if (!lanOk) cloudConnect();
