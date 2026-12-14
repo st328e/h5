@@ -1675,7 +1675,11 @@
        192.168.x.x 是两个源, 存储不共享 —— 跳过去标记就丢了, 于是又弹一次
        (2026-12-09 用户实测: 点热点/本地连接后出现第二遍选项)。 */
     if (/[?&]picked=1/.test(q)) return;
-    if (!/[?&]dev=/.test(q) && !isLanHost) return;
+    /* ★ 2026-12-14: **只有带 ?dev= 的域名页面才弹选择层**。
+       取消二维码后, 用户是看着 LCD 上的地址手输进设备页面的(host 是 IP),
+       那时他就是要控制这台机器, 再弹一层"选接入方式"纯属多此一举。
+       域名页面(?dev=)仍可弹, 因为那是"从外网打开、还没决定走哪条路"的场景。 */
+    if (!/[?&]dev=/.test(q)) return;
     if (sessionStorage.getItem('pick_done')) return;
     var mm = /[?&]l(?:an)?=([0-9]{1,3}(?:\.[0-9]{1,3}){3})/.exec(q);
     var lan = mm ? mm[1] : (isLanHost ? location.hostname : '');
