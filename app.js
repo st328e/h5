@@ -1681,7 +1681,14 @@
     var lan = mm ? mm[1] : (isLanHost ? location.hostname : '');
     var cfg = cloudLoadCfg();
 
-    var L = {
+    if (!document.getElementById('pmuSpinKf')) {
+    var kf = document.createElement('style');
+    kf.id = 'pmuSpinKf';
+    kf.textContent = '@keyframes pmuSpin{to{transform:rotate(360deg)}}';
+    document.head.appendChild(kf);
+  }
+
+  var L = {
       zh: { title: '选择接入方式', ap: '热点连接', apSub: '手机先连设备热点 8CH-PMU',
             lan: '本地连接', lanSub: '手机与设备在同一 WiFi', lanSub2: '（%s）',
             lanNo: '未检测到局域网地址',
@@ -1696,7 +1703,11 @@
             noLanTitle: '当前网络无法访问设备',
             noLanHint: '手机不在设备的局域网内，或路由器未连接外网',
             noLanHow: '请在浏览器地址栏手动输入：',
-            retry: '重新检测' },
+            retry: '重新检测',
+            apWaitTitle: '请连接设备热点',
+            apWaitHint: '在手机 Wi-Fi 设置里连接这个热点：',
+            apWaitSsid: '8CH-PMU-xxxx',
+            apWaitAuto: '连上后自动进入控制页，不用再扫码' },
       en: { title: 'Select Connection', ap: 'Device Hotspot', apSub: 'Join 8CH-PMU AP first',
             lan: 'Local LAN', lanSub: 'Same WiFi as device', lanSub2: ' (%s)',
             lanNo: 'No LAN address detected',
@@ -1708,7 +1719,11 @@
             noLanTitle: 'Device unreachable on this network',
             noLanHint: 'Phone is not on the device LAN, or the router is offline',
             noLanHow: 'Type this in your browser address bar:',
-            retry: 'Retry' }
+            retry: 'Retry',
+            apWaitTitle: 'Join the device hotspot',
+            apWaitHint: 'Connect to this Wi-Fi on your phone:',
+            apWaitSsid: '8CH-PMU-xxxx',
+            apWaitAuto: 'Opens automatically once connected' }
     };
 
     var mask = document.createElement('div');
@@ -1716,6 +1731,57 @@
     mask.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99999;' +
       'background:var(--bg);display:flex;flex-direction:column;' +
       'padding:28px 20px 22px;box-sizing:border-box;overflow:auto;';
+
+    /* 热点连接: 等手机连上设备热点, 连上即自动进入(不用再点、不用重扫)。
+       探测目标是 192.168.4.1 —— 它在热点网段, 系统会按目标 IP 把请求路由到热点,
+       即使此刻流量走的是移动数据也照样能到(Android/iOS 都按目标选择出口)。
+       本页是 http, 探测不受混合内容限制; 若本页是 https 则无法探测, 只能提示手输。 */
+    function waitApHotspot() {
+      var url = 'http://192.168.4.1/';
+      var settled = false, timer = null;
+      var t = L[lang] || L.zh;
+
+      function jump() {
+        if (settled) return;
+        settled = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        location.href = url + '?picked=1&lang=' + lang;
+      }
+
+      function probe() {
+        if (settled) return;
+        fetch(url + 'api/status', { mode: 'cors', cache: 'no-store' })
+          .then(function (r) {
+            if (settled) return;
+            if (r && r.ok) jump();
+            else timer = setTimeout(probe, 2000);
+          })
+          .catch(function () { if (!settled) timer = setTimeout(probe, 2000); });
+      }
+
+      mask.innerHTML =
+        '<div style="flex:1 1 auto;display:flex;flex-direction:column;' +
+        'align-items:center;justify-content:center;text-align:center;padding:20px 10px">' +
+          '<div style="font-size:18px;font-weight:700;color:var(--txt);margin-bottom:6px">' +
+            t.apWaitTitle + '</div>' +
+          '<div style="font-size:12px;color:var(--sub);margin-bottom:16px">' +
+            t.apWaitHint + '</div>' +
+          '<div style="font-size:19px;font-weight:700;color:var(--accent);' +
+            'letter-spacing:1px;margin-bottom:20px">' + t.apWaitSsid + '</div>' +
+          '<div style="width:26px;height:26px;border:3px solid var(--card2);' +
+            'border-top-color:var(--accent);border-radius:50%;' +
+            'animation:pmuSpin .9s linear infinite;margin-bottom:16px"></div>' +
+          '<div style="font-size:12px;color:var(--sub);line-height:1.8">' +
+            t.apWaitAuto + '</div>' +
+          '<button data-k="retryap" class="pickOn" style="margin-top:26px;padding:10px 28px;' +
+            'border:1px solid var(--card2);border-radius:20px;background:var(--card);' +
+            'color:var(--accent);font-size:14px;font-weight:600;cursor:pointer">' +
+            t.retry + '</button>' +
+        '</div>';
+      /* https 页面探测不到 http 设备(混合内容), 只能停留在这一步给指引 */
+      if (location.protocol === 'https:') return;
+      timer = setTimeout(probe, 300);
+    }
 
     /* 局域网连接: 先探测设备可达性, 通了才跳; 不通就明确告诉用户在浏览器里输什么。
        为什么必须探测: 路由器断外网时, 本页(域名)是靠**移动数据**打开的, 而设备 IP
@@ -1847,7 +1913,8 @@
       var k = b.getAttribute('data-k');
       /* 无 data-k 的按钮(例如失败提示里的重试)不能被当成"远端连接"处理 */
       if (!k) return;
-      if (k === 'retry') { render(); tryLocalH5(lan); return; }
+      if (k === 'retry')   { render(); tryLocalH5(lan); return; }
+      if (k === 'retryap') { waitApHotspot(); return; }
       if (k === 'lang') {
         lang = (lang === 'zh') ? 'en' : 'zh';
         try { localStorage.setItem('pmu_lang', lang); } catch (err) {}
@@ -1860,12 +1927,13 @@
       }
       sessionStorage.setItem('pick_done', '1');
       if (k === 'ap') {
-        /* 必须整页跳转: 本页 HTTP, 设备 HTTP —— 跳转不受任何策略限制。
-           ★ 带 picked=1(跨源 sessionStorage 不共享) 和 lang=<当前语言>(同上)。
-           目标在热点网段(192.168.4.x), 系统会按目标 IP 把请求路由到热点, 与当前
-           是移动数据还是 WiFi 无关 —— 这正是"微信先用移动数据打开选择页、再跳回
-           热点"能成立的原因。 */
-        location.href = 'http://192.168.4.1/?picked=1&lang=' + lang;
+        /* ★ 2026-12-14: 不再"直接跳转", 改成**等手机连上热点后自动跳**。
+           为什么: 微信扫码时手机通常还没连热点(微信要靠移动数据才能把本页打开,
+           热点无外网)。原来的流程是"点热点连接 → 跳一个不存在的地址 → 失败 →
+           用户自己回头去连热点 → 再点一次", 用户实测"要绕一圈"。
+           现在: 页面自己每 2 秒探测 192.168.4.1(目标在热点网段, 系统会按目标 IP
+           把请求路由到热点, 与当前走移动数据无关), 一探测通就立刻跳进去。 */
+        waitApHotspot();
         return;
       }
       if (k === 'lan') {
