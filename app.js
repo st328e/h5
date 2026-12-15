@@ -890,7 +890,7 @@
    *  说明: ESP 的 HTTP 服务已回 CORS *, 跨设备 GET 不会被浏览器拦。
    * ============================================================ */
   var DEV_KEY = 'pmu_devices';
-  var SELF_KEY = 'pmu_self_key';      // 记住上次选中的设备(空 = 本机)
+  var SELF_KEY = 'pmu_self_key';      // 旧键(曾用于"记住上次切到的远端目标")。2026-12-15 起不再保存/恢复, 只在初始化时清掉
   var selfDev = null;                 // 本机身份 {id,name,ip,mac,...}
   var devSelKey = '';                 // 当前选中: '' = 本机, 否则 = 目标 ip
   var devListOpen = false;
@@ -1034,11 +1034,11 @@
   }
 
   function canSwitchDevice() {
-    /* ★ 2026-12-15: 热点入口也放开"切换设备"。
-       原来 isApEntry() 直接 return false, 理由是"手机走热点, 切到别的设备 IP
-       也访问不到" —— 但实测 ESP8266 在 AP+STA 共存时会把热点客户端的流量转发
-       到 STA 网段(连热点输 STA IP 也能打开控制页), 这条限制的前提不成立了。
-       只保留 sta_conn 判断: 设备自己没连路由器(没有局域网地址)时, 切了也没用。 */
+    /* ★ 2026-12-15: 热点入口**仍然隐藏**"切换设备"(恢复)。
+       虽实测热点下能访问本机的 STA IP, 但那只限同一颗 ESP; 跨设备(B 的 STA IP)
+       的回包会被路由器丢弃(没有 NAT), 切过去必然打不开 —— 用户会误以为设备坏了。
+       要控制多台: 手机连路由器, 或用 RS485 级联。 */
+    if (isApEntry()) return false;              // 手机走热点 ⇒ 一律隐藏(切了也控不到)
     return !!(selfDev && selfDev.sta_conn === true);
   }
 
@@ -1114,10 +1114,10 @@
            '</div>';
   }
 
-  // 切换控制目标: key = '' 本机 / '<ip>' 远程
+  // 切换控制目标: key = '' 本机 / '<ip>' 远程。
+  // ★ 2026-12-15: 只在本次打开内有效, **不写 localStorage** —— 否则下次输本机 IP 打开还会控别台(见初始化处注释)。
   function switchDevice(key) {
     devSelKey = key || '';
-    try { localStorage.setItem(SELF_KEY, devSelKey); } catch (e) {}
     apiBase = devSelKey ? ('http://' + devSelKey) : '';
     // 切目标 = 全新一台机器, 本地乐观态必须清空, 否则会拿上一台的通道/模式显示
     for (var i = 0; i < CH_COUNT; i++) { relayState[i] = 0; relayLocalTs[i] = 0; }
@@ -1653,14 +1653,17 @@
     });
   }
 
-  // 恢复上次选中的控制目标: '' = 本机(默认), 否则走该设备 IP
-  try { devSelKey = localStorage.getItem(SELF_KEY) || ''; } catch (e) { devSelKey = ''; }
-  /* ★ 2026-12-11: 存的 IP 就是当前页面自己 ⇒ 用同源, 不必绕一次 CORS。
-     更要紧的是另一半情况: 设备换了 IP(DHCP 续租/换路由器), localStorage 里还是旧地址
-     (实测 192.168.0.103 → 现在 192.168.2.102), 于是**所有请求都打到一个不存在的 IP**,
-     表现就是"连接失败且永不恢复"。从设备页面打开时, 默认就该控制这台, 所以直接丢掉旧值。 */
-  if (devSelKey && devSelKey === location.hostname) devSelKey = '';
-  apiBase = devSelKey ? ('http://' + devSelKey) : '';
+  /* ★★ 2026-12-15 铁律: 打开页面(不管输哪台的 IP)默认就控本机 —— **不再沿用上次切到的远端目标**。
+     症状(用户实测两台 101 / 105 同 WiFi): 分别输两个 IP 打开, 始终控的是 105, 101 重启也一样。
+     根因: switchDevice() 把切到 105 的选择写进 localStorage(pmu_self_key), 下次打开 101 的页面
+       仍读回 apiBase='http://192.168.0.105' → 全部请求打 105; 设备卡又用的是**同源身份**
+       (显示 101 自己), 看不出实际控的是 105。状态在手机 localStorage, 所以重启设备当然无效。
+       之前只"丢掉等于当前 hostname 的旧值"(2026-12-11), 拦不住"旧值指向别台"这一半。
+     现在: 恒从本机起步; 设备列表里切换只在**当前这次打开**内有效(不写 localStorage)。
+     顺手清掉旧键 —— 已被污染的手机升级页面后第一次打开即自动复原。 */
+  devSelKey = '';
+  try { localStorage.removeItem(SELF_KEY); } catch (e) {}
+  apiBase = '';
   loadSelf();                       // 拉本机身份(设备卡 + 设备簿置顶项 + 标题)
   /* ★ 2026-12-10: 首次刷新推迟 600ms。
      原来 app.js 一执行完就 refresh(), 此时浏览器可能还在下载图标/manifest,
