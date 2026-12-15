@@ -1034,7 +1034,11 @@
   }
 
   function canSwitchDevice() {
-    if (isApEntry()) return false;              // 手机走热点 ⇒ 一律隐藏(切了也控不到)
+    /* ★ 2026-12-15: 热点入口也放开"切换设备"。
+       原来 isApEntry() 直接 return false, 理由是"手机走热点, 切到别的设备 IP
+       也访问不到" —— 但实测 ESP8266 在 AP+STA 共存时会把热点客户端的流量转发
+       到 STA 网段(连热点输 STA IP 也能打开控制页), 这条限制的前提不成立了。
+       只保留 sta_conn 判断: 设备自己没连路由器(没有局域网地址)时, 切了也没用。 */
     return !!(selfDev && selfDev.sta_conn === true);
   }
 
