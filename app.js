@@ -679,7 +679,7 @@
     cloudStatus('正在加载 mqtt 库…');
 
     cloudLoadLib(function (err) {
-      if (err) { cloudStatus('mqtt.js 加载失败，检查网络'); return; }
+      if (err) { cloudStatus('mqtt.js 加载失败，检查网络'); showConnMask('fail'); return; }
       if (cloud.cli) { try { cloud.cli.end(true); } catch (e) {} cloud.cli = null; }
 
       cloud.devId  = cfg.dev;
@@ -754,73 +754,126 @@
       });
   }
 
-  /* ★ 2026-12-09: 云端连接状态遮罩。
-     背景: 设备"远程控制"关掉 / 没上云 / 手机没网时, 外网页面以前照样显示控制界面,
-     用户以为能控, 点了没反应。现在: 连云端期间盖一层"正在连接", 失败就明确报
-     "连接失败", 不让人误以为设备在线。
-     连上(收到 state)后自动撤掉 —— 见 cloud.cli.on('message') 里的 hideConnMask()。 */
+  /* ★ 2026-12-15: 域名(H5)连接窗口 —— 取代原来的"遮罩 + 顶部 cloudCfg 卡片"。
+     流程(用户要求): 打开域名 → 先出现「请输入设备 ID」窗口 → 输入 ID → 点「连接」
+     → 按钮下方显示「正在连接云端…请稍候…」→ 成功: 撤掉窗口进控制界面
+     → 失败: 显示「连接失败，请重试」。
+     窗口右上角有中/EN 切换, 切换时调 applyLang() 让 H5 主界面语言同步。
+     状态机: login(输入) / connecting(连接中) / fail(失败重试) / nonet(无外网)。 */
+  var connWinKind = 'login';
+
   function showConnMask(kind) {
+    if (kind) connWinKind = kind;
+    kind = connWinKind;
     var isEn = (lang === 'en');
-    /* ★ 2026-12-14: 新增 'nonet' —— 本地能通但没有外网(路由器不接外网)。
-       与 'fail'(设备没上云/远程控制关闭)区分开, 否则用户会去查设备设置,
-       其实是这个网络根本上不了互联网。 */
-    var title = (kind === 'nonet')
-      ? (isEn ? 'No Internet' : '当前无外网')
-      : (kind === 'fail')
-        ? (isEn ? 'Connection Failed' : '连接失败')
-        : (isEn ? 'Connecting to cloud…' : '正在连接云端…');
     var m = document.getElementById('connMask');
     if (!m) {
       m = document.createElement('div');
       m.id = 'connMask';
       m.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:99998;' +
         'background:var(--bg);display:flex;flex-direction:column;align-items:center;' +
-        'justify-content:center;padding:28px;text-align:center;color:var(--txt)';
+        'justify-content:center;padding:24px;color:var(--txt)';
       document.body.appendChild(m);
     }
-    var html = '<div style="font-size:17px;font-weight:600;margin-bottom:10px">' + title + '</div>';
-    if (kind === 'nonet') {
-      html += '<div style="font-size:13px;color:var(--sub);line-height:1.8">' +
-              (isEn ? 'This Wi-Fi has no internet access.<br>Use 「Local」 to control the device.'
-                    : '这个 Wi-Fi 没有连接互联网<br>请改用「本地连接」直接控制设备') + '</div>' +
-              '<button id="connRetry" style="margin-top:22px;padding:10px 26px;border:0;' +
-              'border-radius:8px;background:var(--accent);color:#06121a;font-size:14px;' +
-              'font-weight:600;cursor:pointer">' + (isEn ? 'Retry' : '重试') + '</button>';
+    /* 预填: 保留用户已输入的 ID(回退到 cDev 里的值) */
+    var dev = ($('cDev') && $('cDev').value ? $('cDev').value : '').trim();
+    var w = document.getElementById('winDev');
+    if (w && w.value) dev = w.value.trim().toUpperCase();
+
+    var status = '', color = 'var(--sub)';
+    if (kind === 'connecting') {
+      status = isEn ? 'Connecting to the cloud… Please wait…' : '正在连接云端…，请稍候…';
     } else if (kind === 'fail') {
-      html += '<div style="font-size:13px;color:var(--sub);line-height:1.8">' +
-              (isEn ? 'Device is not online,<br>or Remote Control is turned off'
-                    : '设备未上云<br>或「远程控制」已关闭') + '</div>' +
-              '<button id="connRetry" style="margin-top:22px;padding:10px 26px;border:0;' +
-              'border-radius:8px;background:var(--accent);color:#06121a;font-size:14px;' +
-              'font-weight:600;cursor:pointer">' + (isEn ? 'Retry' : '重试') + '</button>';
-    } else {
-      html += '<div style="font-size:13px;color:var(--sub)">' +
-              (isEn ? 'Please wait…' : '请稍候…') + '</div>';
+      status = isEn ? 'Connection failed. Please retry.' : '连接失败，请重试';
+      color = '#ffb400';
+    } else if (kind === 'nonet') {
+      status = isEn ? 'No Internet. Check your network and retry.' : '当前无外网，请检查网络后重试';
+      color = '#ffb400';
     }
-    m.innerHTML = html;
+
+    m.innerHTML =
+      '<div style="position:relative;width:100%;max-width:340px;text-align:center">' +
+        '<button id="winLang" type="button" style="position:absolute;right:0;top:-46px;' +
+          'padding:6px 14px;border:1px solid var(--card2);border-radius:16px;' +
+          'background:var(--card);color:var(--accent);font-size:13px;cursor:pointer">' +
+          (isEn ? '中文' : 'EN') + '</button>' +
+        '<div style="font-size:20px;font-weight:700;margin-bottom:22px">' +
+          (isEn ? 'Enter Device ID' : '请输入设备 ID') + '</div>' +
+        '<input id="winDev" type="text" autocomplete="off" autocapitalize="characters" ' +
+          'spellcheck="false" value="' + dev.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '" ' +
+          'placeholder="' + (isEn ? 'e.g. PMU-A784AE' : '例如：PMU-A784AE') + '" ' +
+          'style="width:100%;box-sizing:border-box;padding:13px 14px;border-radius:10px;' +
+          'border:1px solid var(--card2);background:var(--card);color:var(--txt);' +
+          'font-size:16px;text-align:center;letter-spacing:1px;outline:none">' +
+        '<button id="winConn" type="button" style="display:block;width:100%;margin-top:16px;' +
+          'padding:13px 0;border:0;border-radius:10px;background:var(--accent);' +
+          'color:#06121a;font-size:16px;font-weight:700;cursor:pointer">' +
+          (isEn ? 'Connect' : '连接') + '</button>' +
+        '<div id="winStatus" style="margin-top:16px;font-size:14px;min-height:22px;color:' +
+          color + '">' + status + '</div>' +
+      '</div>';
     m.style.display = 'flex';
     document.body.classList.add('picking');
-    var r = document.getElementById('connRetry');
-    if (r) {
-      r.onclick = function () {
-        /* ★ 2026-12-09: 重试 = 原地重连, **不能 location.reload()**。
-           原来刷新页面会带着 ?picked=1 重新加载, 于是跳过选择层直接进控制界面 ——
-           用户看到的是"点了重试反而跳到了 H5 界面"(实测)。 */
-        if (cloud.on) cloudDisconnect();
-        cloud.status = null;
-        showConnMask('connecting');
-        cloudConnect();
-        setTimeout(function () {
-          if (!cloud.status) showConnMask('fail');
-        }, 12000);
-      };
+
+    var inp = document.getElementById('winDev');
+    var btn = document.getElementById('winConn');
+    var lb  = document.getElementById('winLang');
+    if (inp) {
+      if (kind === 'login') { try { inp.focus(); } catch (e) {} }
+      inp.addEventListener('input', function () {
+        var v = (inp.value || '').trim().toUpperCase();
+        inp.value = v;
+        if ($('cDev')) $('cDev').value = v;       /* 同步给 cloudConnect() 读的隐藏卡片 */
+      });
+      inp.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && btn) btn.click();
+      });
     }
+    if (btn) btn.onclick = function () { startCloudConnect(); };
+    if (lb) lb.onclick = function () {
+      lang = (lang === 'zh') ? 'en' : 'zh';
+      try { localStorage.setItem('pmu_lang', lang); } catch (e) {}
+      applyLang();          /* 主界面语言同步 */
+      showConnMask();       /* 用当前状态重绘窗口(保留已输入的 ID) */
+    };
+  }
+
+  /* 点「连接」: 先探外网(4s) → 通了再连云端; 10s 内收不到设备 state 报失败。 */
+  function startCloudConnect() {
+    var inp = document.getElementById('winDev') || $('cDev');
+    var v = ((inp && inp.value) || '').trim().toUpperCase();
+    if (inp) inp.value = v;
+    if ($('cDev')) $('cDev').value = v;
+    if (!v) {
+      showConnMask('login');
+      var st = document.getElementById('winStatus');
+      if (st) {
+        st.textContent = (lang === 'en') ? 'Please enter the Device ID' : '请输入设备 ID';
+        st.style.color = '#ffb400';
+      }
+      return;
+    }
+    if (cloud.on) cloudDisconnect();
+    cloud.status = null;
+    showConnMask('connecting');
+    var done = false;
+    var t = setTimeout(function () { if (!done) { done = true; showConnMask('nonet'); } }, 4000);
+    fetch('https://st328e.github.io/favicon.ico?_=' + Date.now(),
+          { mode: 'no-cors', cache: 'no-store' })
+      .then(function () {
+        if (done) return;
+        done = true; clearTimeout(t);
+        cloudConnect();
+        setTimeout(function () { if (!cloud.status) showConnMask('fail'); }, 10000);
+      })
+      .catch(function () { if (!done) { done = true; clearTimeout(t); showConnMask('nonet'); } });
   }
 
   function hideConnMask() {
     var m = document.getElementById('connMask');
     if (m) m.style.display = 'none';
     document.body.classList.remove('picking');
+    connWinKind = 'login';
   }
 
   function cloudDisconnect() {
@@ -1624,27 +1677,14 @@
     });
 
     var ccBox = $('cloudCfg');
-    if (ccBox) ccBox.style.display = 'block';
-    /* ★ 2026-12-15: **取消选择页**, 域名 = 直接进远端 H5。
-       有设备 ID(URL ?dev= 或上次记的) 就自动连云端; 没有就留在本页让用户
-       在设备 ID 输入框里填, 填完点连接 —— 不再弹"热点/本地/远端"那层。
-       连接前先探外网(4 秒): 没外网立刻报"当前无外网", 不让人干等 12 秒。 */
-    if ($('cDev').value) {
-      showConnMask('connecting');
-      (function () {
-        var done = false;
-        var t = setTimeout(function () { if (!done) { done = true; showConnMask('nonet'); } }, 4000);
-        fetch('https://st328e.github.io/favicon.ico?_=' + Date.now(),
-              { mode: 'no-cors', cache: 'no-store' })
-          .then(function () {
-            if (done) return;
-            done = true; clearTimeout(t);
-            cloudConnect();
-            setTimeout(function () { if (!cloud.status) showConnMask('fail'); }, 10000);
-          })
-          .catch(function () { if (!done) { done = true; clearTimeout(t); showConnMask('nonet'); } });
-      })();
-    }
+    if (ccBox) ccBox.style.display = 'none';   /* 顶部卡片不用了, 改为窗口 */
+    /* ★ 2026-12-15: 域名页先弹出「请输入设备 ID」连接窗口。
+       输入 ID → 连接 → 按钮下显示「正在连接云端…请稍候…」→ 成功进控制界面 /
+       失败显示「连接失败，请重试」。有 ?dev= 或上次记住的 ID 时预填并自动连。 */
+    showConnMask('login');
+    /* 仅当 URL 明确带 ?dev=(扫码/分享链接) 时才自动连; 直接输域名即使上次记过
+       设备 ID 也只预填, 停在输入窗口等用户点「连接」—— 否则会悄悄连到旧设备。 */
+    if (_md && $('cDev').value) startCloudConnect();
   }
   var cConnBtn = $('cConn');
   if (cConnBtn) {
