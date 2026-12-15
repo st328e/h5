@@ -775,10 +775,13 @@
         'justify-content:center;padding:24px;color:var(--txt)';
       document.body.appendChild(m);
     }
-    /* 预填: 保留用户已输入的 ID(回退到 cDev 里的值) */
-    var dev = ($('cDev') && $('cDev').value ? $('cDev').value : '').trim();
+    /* 预填: cDev 存的是完整设备 ID "PMU-XXXXXX", 窗口里只显示后 6 位
+       (前缀 "PMU-" 固定在输入框左侧, 不可编辑)。 */
+    var dev = ($('cDev') && $('cDev').value ? $('cDev').value : '').trim().toUpperCase();
+    if (dev.indexOf('PMU-') === 0) dev = dev.slice(4);
     var w = document.getElementById('winDev');
     if (w && w.value) dev = w.value.trim().toUpperCase();
+    dev = dev.replace(/[^0-9A-F]/g, '').slice(0, 6);
 
     var status = '', color = 'var(--sub)';
     if (kind === 'connecting') {
@@ -798,13 +801,17 @@
           'background:var(--card);color:var(--accent);font-size:13px;cursor:pointer">' +
           (isEn ? '中文' : 'EN') + '</button>' +
         '<div style="font-size:20px;font-weight:700;margin-bottom:22px">' +
-          (isEn ? 'Enter Device ID' : '请输入设备 ID') + '</div>' +
-        '<input id="winDev" type="text" autocomplete="off" autocapitalize="characters" ' +
-          'spellcheck="false" value="' + dev.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '" ' +
-          'placeholder="' + (isEn ? 'e.g. PMU-A784AE' : '例如：PMU-A784AE') + '" ' +
-          'style="width:100%;box-sizing:border-box;padding:13px 14px;border-radius:10px;' +
-          'border:1px solid var(--card2);background:var(--card);color:var(--txt);' +
-          'font-size:16px;text-align:center;letter-spacing:1px;outline:none">' +
+          (isEn ? 'Enter last 6 of STA ID' : '请输入 STA ID 后六位') + '</div>' +
+        '<div style="display:flex;align-items:center;width:100%;box-sizing:border-box;' +
+          'border-radius:10px;border:1px solid var(--card2);background:var(--card);overflow:hidden">' +
+          '<span style="padding:13px 0 13px 14px;font-size:16px;color:var(--sub);' +
+            'letter-spacing:1px;user-select:none;-webkit-user-select:none">PMU-</span>' +
+          '<input id="winDev" type="text" autocomplete="off" autocapitalize="characters" ' +
+            'spellcheck="false" maxlength="6" value="' + dev.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '" ' +
+            'placeholder="' + (isEn ? 'e.g. A784AE' : '例如：A784AE') + '" ' +
+            'style="flex:1;min-width:0;border:0;outline:none;background:transparent;color:var(--txt);' +
+            'font-size:16px;letter-spacing:2px;padding:13px 14px">' +
+        '</div>' +
         '<button id="winConn" type="button" style="display:block;width:100%;margin-top:16px;' +
           'padding:13px 0;border:0;border-radius:10px;background:var(--accent);' +
           'color:#06121a;font-size:16px;font-weight:700;cursor:pointer">' +
@@ -821,9 +828,10 @@
     if (inp) {
       if (kind === 'login') { try { inp.focus(); } catch (e) {} }
       inp.addEventListener('input', function () {
-        var v = (inp.value || '').trim().toUpperCase();
+        var v = (inp.value || '').toUpperCase().replace(/[^0-9A-F]/g, '').slice(0, 6);
         inp.value = v;
-        if ($('cDev')) $('cDev').value = v;       /* 同步给 cloudConnect() 读的隐藏卡片 */
+        /* 隐藏卡片 cDev 存完整设备 ID(PMU- + 6位), 供 cloudConnect 当 MQTT 用户名/主题 */
+        if ($('cDev')) $('cDev').value = v ? ('PMU-' + v) : '';
       });
       inp.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' && btn) btn.click();
@@ -840,17 +848,25 @@
 
   /* 点「连接」: 先探外网(4s) → 通了再连云端; 10s 内收不到设备 state 报失败。 */
   function startCloudConnect() {
-    var inp = document.getElementById('winDev') || $('cDev');
-    var v = ((inp && inp.value) || '').trim().toUpperCase();
-    if (inp) inp.value = v;
-    if ($('cDev')) $('cDev').value = v;
-    if (!v) {
+    /* 窗口里只有后 6 位; 拼上固定前缀 PMU- 才是完整设备 ID(MQTT 用户名 + 主题)。 */
+    var inp = document.getElementById('winDev');
+    var tail = inp ? (inp.value || '') : '';
+    if (!inp) {
+      var cd = ($('cDev') && $('cDev').value) || '';
+      tail = (cd.indexOf('PMU-') === 0) ? cd.slice(4) : cd;
+    }
+    tail = tail.trim().toUpperCase().replace(/[^0-9A-F]/g, '').slice(0, 6);
+    if (inp) inp.value = tail;
+    if ($('cDev')) $('cDev').value = tail ? ('PMU-' + tail) : '';
+    if (tail.length !== 6) {
       showConnMask('login');
       var st = document.getElementById('winStatus');
       if (st) {
-        st.textContent = (lang === 'en') ? 'Please enter the Device ID' : '请输入设备 ID';
+        st.textContent = (lang === 'en') ? 'Please enter the last 6 of STA ID' : '请输入 STA ID 后六位';
         st.style.color = '#ffb400';
       }
+      var ip2 = document.getElementById('winDev');
+      if (ip2) { try { ip2.focus(); } catch (e) {} }
       return;
     }
     if (cloud.on) cloudDisconnect();
