@@ -507,7 +507,7 @@
   var CLOUD_DEFAULT_WSS = 'wss://bba051be.ala.cn-shenzhen.emqxsl.cn:8084/mqtt';
   var cloud = {
     on: false, cli: null, rid: 0,
-    status: null, devId: '', tState: '', tCmd: ''
+    status: null, devId: '', tState: '', tCmd: '', devMac: ''
   };
 
   function cloudIsLocalHost(h) {
@@ -606,6 +606,9 @@
       if (k > 0) o[parts[i].slice(0, k)] = parts[i].slice(k + 1);
     }
     function n(v) { var x = parseInt(v, 10); return isNaN(x) ? 0 : x; }
+    /* ★ 2026-12-17: state 新增 MAC=xx:xx:xx:xx:xx:xx (ESP mqttPublishState),
+       云端 H5 设备卡要显示 "设备名: PMU-XXXXXX  MAC"(与局域网 H5 一致)。 */
+    if (o.MAC) cloud.devMac = o.MAC;
     var w = n(o.W), relays = [];
     for (i = 0; i < 8; i++) relays.push(!!((w >> i) & 1));
     cloud.status = {
@@ -683,6 +686,7 @@
       if (cloud.cli) { try { cloud.cli.end(true); } catch (e) {} cloud.cli = null; }
 
       cloud.devId  = cfg.dev;
+      cloud.devMac = '';              /* 换设备后旧 MAC 作废, 等新 state 带上来 */
       cloud.tState = 'st328e/' + cfg.dev + '/state';
       cloud.tCmd   = 'st328e/' + cfg.dev + '/cmd';
       cloud.on     = true;
@@ -703,6 +707,11 @@
       });
       cloud.cli.on('message', function (t, p) {
         cloudApplyState(p.toString());
+        /* ★ 2026-12-17: 第一次收到带 MAC 的 state 后, 补上设备卡里的 MAC */
+        if (cloud.devMac && selfDev && selfDev.mac !== cloud.devMac) {
+          selfDev.mac = cloud.devMac;
+          updateDevCard();
+        }
         /* ★ 2026-12-09: 记住这台设备的局域网 IP。
            二维码只能带设备 ID(QR 容量 53 字节装不下 IP), 所以本地优先靠这个缓存:
            首次扫码走云端, 一旦收到 state 里的 sta_ip 就存下来; 以后同一手机回到
@@ -806,15 +815,15 @@
           (isEn ? '中文' : 'EN') + '</button>' +
         '<div style="font-size:20px;font-weight:700;margin-bottom:22px">' +
           (isEn ? 'Enter last 6 of STA ID' : '请输入 STA ID 后六位') + '</div>' +
-        '<div style="display:flex;align-items:center;width:100%;box-sizing:border-box;' +
+        /* ★ 2026-12-17: 输入参数居中显示; 去掉 placeholder("例如：A784AE")。 */
+        '<div style="display:flex;align-items:center;justify-content:center;width:100%;box-sizing:border-box;' +
           'border-radius:10px;border:1px solid var(--card2);background:var(--card);overflow:hidden">' +
-          '<span style="padding:13px 0 13px 14px;font-size:16px;color:var(--sub);' +
+          '<span style="padding:13px 0;font-size:16px;color:var(--sub);' +
             'letter-spacing:1px;user-select:none;-webkit-user-select:none">PMU-</span>' +
           '<input id="winDev" type="text" autocomplete="off" autocapitalize="characters" ' +
             'spellcheck="false" maxlength="6" value="' + dev.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '" ' +
-            'placeholder="' + (isEn ? 'e.g. A784AE' : '例如：A784AE') + '" ' +
-            'style="flex:1;min-width:0;border:0;outline:none;background:transparent;color:var(--txt);' +
-            'font-size:16px;letter-spacing:2px;padding:13px 14px">' +
+            'style="width:6.6em;min-width:0;border:0;outline:none;background:transparent;color:var(--txt);' +
+            'font-size:16px;letter-spacing:2px;text-align:center;padding:13px 0">' +
         '</div>' +
         '<button id="winConn" type="button" style="display:block;width:100%;margin-top:16px;' +
           'padding:13px 0;border:0;border-radius:10px;background:var(--accent);' +
@@ -1058,12 +1067,20 @@
     if (!nameEl) return;
     if (selfDev) {
       nameEl.textContent = devNameOf(selfDev);      // 按当前语言取中/英名
-      var conn = selfDev.sta_conn
-        ? (T('devSta') + ': ' + (selfDev.sta || '-'))
-        : (T('devSta') + ': ' + T('devNotConn'));
-      metaEl.innerHTML =
-        T('devNames') + ': <b>' + esc(selfDev.id) + '</b> &nbsp; ' + esc(selfDev.mac) +
-        '<br>' + T('devAp') + ': <b>' + esc(selfDev.ap_ip) + '</b> &nbsp; ' + conn;
+      /* ★ 2026-12-17: 云端 H5(域名) 只显示 "设备名: PMU-XXXXXX  MAC" 一行(与局域网 H5 一致)。
+         原来的第二行 "热点: <空>  STA: 未连路由器" 在云端模式拿不到 ap_ip/sta_conn,
+         显示出来就是"热点：STA: 未连路由器", 用户会误以为设备坏了(用户截图)。 */
+      if (cloud.on) {
+        metaEl.innerHTML =
+          T('devNames') + ': <b>' + esc(selfDev.id) + '</b> &nbsp; ' + esc(selfDev.mac || '');
+      } else {
+        var conn = selfDev.sta_conn
+          ? (T('devSta') + ': ' + (selfDev.sta || '-'))
+          : (T('devSta') + ': ' + T('devNotConn'));
+        metaEl.innerHTML =
+          T('devNames') + ': <b>' + esc(selfDev.id) + '</b> &nbsp; ' + esc(selfDev.mac) +
+          '<br>' + T('devAp') + ': <b>' + esc(selfDev.ap_ip) + '</b> &nbsp; ' + conn;
+      }
     } else {
       nameEl.textContent = '--';
       metaEl.textContent = T('devQueryFail');
@@ -1129,8 +1146,14 @@
     // 文案区分两种情况: 走热点 / 设备没连路由器。
     var hint = $('devSwitchHint');
     if (hint) {
-      hint.style.display = can ? 'none' : '';
-      if (!can) hint.textContent = isApEntry() ? T('devSwitchHintAp') : T('devSwitchHintNoSta');
+      /* ★ 2026-12-17: 云端 H5 不显示"本机未接入路由器，只显示当前设备"这句 ——
+         那是局域网/热点入口的说明, 远端模式没有"本机/切换设备"的概念, 只会误导。 */
+      if (cloud.on) {
+        hint.style.display = 'none';
+      } else {
+        hint.style.display = can ? 'none' : '';
+        if (!can) hint.textContent = isApEntry() ? T('devSwitchHintAp') : T('devSwitchHintNoSta');
+      }
     }
   }
 
@@ -1366,7 +1389,7 @@
     /* 云端模式没有"本机设备"这一说 —— 身份直接用云端配置里的设备 ID,
        否则下面这句同源 fetch 在公网站点上必然 404, 设备卡会一直显示 -- */
     if (cloud.on) {
-      selfDev = { id: cloud.devId, mac: '', name: cloud.devId, name_en: cloud.devId,
+      selfDev = { id: cloud.devId, mac: cloud.devMac || '', name: cloud.devId, name_en: cloud.devId,
                   ip: '', sta_ip: '', ap: false, clients: 0 };
       updateDevCard(); renderDevList();
       return Promise.resolve(selfDev);
