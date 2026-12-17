@@ -787,7 +787,11 @@
     if (kind === 'connecting') {
       status = isEn ? 'Connecting to the cloud… Please wait…' : '正在连接云端…，请稍候…';
     } else if (kind === 'fail') {
-      status = isEn ? 'Connection failed. Please retry.' : '连接失败，请重试';
+      /* ★ 2026-12-17: 失败时把**原因**也带上(之前改窗口时丢掉了, 只剩"连接失败").
+         最常见: 设备端机器设置(二)「远程控制」关着 -> ESP 不连 MQTT -> 等不到 state. */
+      status = isEn
+        ? 'Connection failed. Please retry.<br>Device is not online, or Remote Control is turned off.'
+        : '连接失败，请重试<br>设备未上云，或「远程控制」已关闭';
       color = '#ffb400';
     } else if (kind === 'nonet') {
       status = isEn ? 'No Internet. Check your network and retry.' : '当前无外网，请检查网络后重试';
@@ -816,8 +820,8 @@
           'padding:13px 0;border:0;border-radius:10px;background:var(--accent);' +
           'color:#06121a;font-size:16px;font-weight:700;cursor:pointer">' +
           (isEn ? 'Connect' : '连接') + '</button>' +
-        '<div id="winStatus" style="margin-top:16px;font-size:14px;min-height:22px;color:' +
-          color + '">' + status + '</div>' +
+        '<div id="winStatus" style="margin-top:16px;font-size:14px;line-height:1.7;' +
+          'min-height:22px;color:' + color + '">' + status + '</div>' +
       '</div>';
     m.style.display = 'flex';
     document.body.classList.add('picking');
