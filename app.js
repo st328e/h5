@@ -38,6 +38,7 @@
       btnOn: '开启', btnOff: '关闭',
       connecting: '连接中…',
       connected: '已连接 · 客户端 %d',
+      connectedCloud: '已连接',
       connFail: '连接失败',
       reconnecting: '重连中…',
       switchedLocal: '目标设备不可达，已切回本机',
@@ -106,6 +107,7 @@
       btnOn: 'Turn On', btnOff: 'Turn Off',
       connecting: 'Connecting…',
       connected: 'Connected · clients %d',
+      connectedCloud: 'Connected',
       connFail: 'Connection failed',
       reconnecting: 'Reconnecting…',
       switchedLocal: 'Target unreachable, switched to this device',
@@ -1459,9 +1461,11 @@
       if (al && !alarmActive) startAlarmSound();
       else if (!al && alarmActive) stopAlarmSound();
       alarmActive = al;
-      var clients = s.clients || 0;
       pollFailAt = 0;                   // 成功一次就清零, 恢复正常显示
-      setLink(true, T('connected', clients));
+      /* ★ 2026-12-17: "客户端 N"(= 设备热点 softAP 接入数) **只在连设备热点时显示**:
+         · 热点入口(192.168.4.1) → 显示"已连接 · 客户端 N", N 就是连在设备热点上的终端数(含自己);
+         · 局域网/云端入口 → 只显示"已连接"(这个数在路由器下恒为 0, 云端更是没有, 会误导)。 */
+      setLink(true, isApEntry() ? T('connected', (s.clients || 0)) : T('connectedCloud'));
     }).catch(function (e) {
       /* ★ 2026-12-11: 按**持续时间**分档, 而不是按失败次数。
          周期会随响应快慢变化(串行链), 用次数判定在慢响应时毫无意义。
