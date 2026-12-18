@@ -509,7 +509,8 @@
   var CLOUD_DEFAULT_WSS = 'wss://bba051be.ala.cn-shenzhen.emqxsl.cn:8084/mqtt';
   var cloud = {
     on: false, cli: null, rid: 0,
-    status: null, devId: '', tState: '', tCmd: '', devMac: ''
+    status: null, devId: '', tState: '', tCmd: '', devMac: '',
+    devName: '', devNameEn: ''        /* ★ 2026-12-18: 上位机自定义的双设备名(state 的 NAME=/NAME_EN=) */
   };
 
   function cloudIsLocalHost(h) {
@@ -599,6 +600,13 @@
     next();
   }
 
+  /* state 是空格分隔的 "key=value" 串, 值里不能有空格。ESP 把设备名里的空格/'%' 转成 %XX,
+     这里解回来(非法转义就原样用, 不能让一个坏名字把整条 state 解析搞挂)。 */
+  function pctDecode(s) {
+    s = String(s == null ? '' : s);
+    try { return decodeURIComponent(s); } catch (e) { return s; }
+  }
+
   /* state 是 "W=255 R=1 V=2280 A=0 ..." 键值对; 翻成 /api/status 的 JSON 形状,
      让 refresh() 一行都不用改 */
   function cloudApplyState(txt) {
@@ -611,6 +619,11 @@
     /* ★ 2026-12-17: state 新增 MAC=xx:xx:xx:xx:xx:xx (ESP mqttPublishState),
        云端 H5 设备卡要显示 "设备名: PMU-XXXXXX  MAC"(与局域网 H5 一致)。 */
     if (o.MAC) cloud.devMac = o.MAC;
+    /* ★ 2026-12-18: state 新增 NAME= / NAME_EN= = 上位机自定义的中/英设备名。
+       云端模式拿不到 /api/device, 远端 H5 主界面设备卡就用它像热点/局域网 H5 那样
+       大字显示设备名(devNameOf 按当前语言选名)。空值 = 没设名, 回落 PMU-XXXXXX。 */
+    if (o.NAME !== undefined)    cloud.devName   = pctDecode(o.NAME);
+    if (o.NAME_EN !== undefined) cloud.devNameEn = pctDecode(o.NAME_EN);
     var w = n(o.W), relays = [];
     for (i = 0; i < 8; i++) relays.push(!!((w >> i) & 1));
     cloud.status = {
@@ -689,6 +702,7 @@
 
       cloud.devId  = cfg.dev;
       cloud.devMac = '';              /* 换设备后旧 MAC 作废, 等新 state 带上来 */
+      cloud.devName = ''; cloud.devNameEn = '';  /* 换设备后旧设备名同样作废(等 state 的 NAME/NAME_EN) */
       cloud.tState = 'st328e/' + cfg.dev + '/state';
       cloud.tCmd   = 'st328e/' + cfg.dev + '/cmd';
       cloud.on     = true;
@@ -713,6 +727,15 @@
         if (cloud.devMac && selfDev && selfDev.mac !== cloud.devMac) {
           selfDev.mac = cloud.devMac;
           updateDevCard();
+        }
+        /* ★ 2026-12-18: 自定义设备名(NAME/NAME_EN) 同样以 state 为准 —— 包括在上位机改了名
+           (state 变了会立刻重发) 或清空名字(回落 PMU-XXXXXX)。只值变化才重绘, state 抖动时零开销。 */
+        if (selfDev) {
+          var _nm = cloud.devName || cloud.devId, _nmEn = cloud.devNameEn || cloud.devId;
+          if (selfDev.name !== _nm || selfDev.name_en !== _nmEn) {
+            selfDev.name = _nm; selfDev.name_en = _nmEn;
+            updateDevCard(); renderDevList();
+          }
         }
         /* ★ 2026-12-09: 记住这台设备的局域网 IP。
            二维码只能带设备 ID(QR 容量 53 字节装不下 IP), 所以本地优先靠这个缓存:
@@ -1391,7 +1414,10 @@
     /* 云端模式没有"本机设备"这一说 —— 身份直接用云端配置里的设备 ID,
        否则下面这句同源 fetch 在公网站点上必然 404, 设备卡会一直显示 -- */
     if (cloud.on) {
-      selfDev = { id: cloud.devId, mac: cloud.devMac || '', name: cloud.devId, name_en: cloud.devId,
+      /* ★ 2026-12-18: 名字用 state 带上来的一对(上位机自定义的中/英设备名, 还没收到时回落设备 ID),
+         显卡式与局域网 H5 完全一致: devNameOf 按当前语言选名(中→1号机房 / 英→Room 1)。 */
+      selfDev = { id: cloud.devId, mac: cloud.devMac || '',
+                  name: cloud.devName || cloud.devId, name_en: cloud.devNameEn || cloud.devId,
                   ip: '', sta_ip: '', ap: false, clients: 0 };
       updateDevCard(); renderDevList();
       return Promise.resolve(selfDev);
